@@ -406,9 +406,13 @@ def _ignored_boxes(image: Path, ignore: set[str]) -> list[list[float]]:
             if s.label in ignore and s.shape_type == "rectangle" and len(s.points) >= 2]
 
 
-def describe_error(entry: dict) -> str:
-    """一项错误的一行说明（报告与复核清单共用），不含来源与图片。"""
+def describe_error(entry: dict, attribute: str | None = None) -> str:
+    """一项错误（或预标注提议，attribute 是它的属性名）的一行说明（报告与复核清单共用），不含来源与图片。"""
     labeled, predicted = entry["labeled"], entry["predicted"]
+    if entry["kind"] == "proposal":
+        value = (f"{attribute}={predicted[0]['value']} proposed ({predicted[0]['score']:.2f})" if predicted
+                 else f"{attribute} left empty (model unsure, {entry['score']:.2f})")
+        return f"[{_box_text(labeled['box'])}] {labeled['label']}  {value}"
     if labeled and "value" in labeled:  # 二级分类
         return (f"[{_box_text(labeled['box'])}] {labeled['label'] or ''}  labeled {labeled['value']}, model says "
                 f"{predicted[0]['value']} ({predicted[0]['score']:.2f})  {entry['split']}")

@@ -112,6 +112,7 @@ const KINDS = {
   loose: "the model's box overlaps poorly",
   extra: "the model found an object that is not labeled",
   missed: "the model found nothing here",
+  proposal: "the model proposes a value for an empty attribute",
 };
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas"), ctx = canvas.getContext("2d");
@@ -274,7 +275,7 @@ function draw() {
     });
   }
   if (it.labeled) {
-    const value = it.labeled.value !== undefined ? ` ${data.attribute}=${it.labeled.value}` : "";
+    const value = "value" in it.labeled ? ` ${data.attribute}=${it.labeled.value ?? "(empty)"}` : "";
     box(it.labeled.box, color("--labeled"), [], 2, `${it.labeled.label}${value}`);
   }
   const shown = edit || (decision && decision.action === "edit" ? decision.shape : null);
@@ -359,12 +360,13 @@ function panel() {
   for (const [k, v] of rows) { const a = document.createElement("div"), b = document.createElement("div");
     a.textContent = k; b.textContent = v; $("info").append(a, b); }
   if (it.labeled) {
-    const value = it.labeled.value !== undefined ? ` · ${data.attribute}=${it.labeled.value}` : "";
+    const value = "value" in it.labeled ? ` · ${data.attribute}=${it.labeled.value ?? "(empty)"}` : "";
     $("labeled").textContent = `${it.labeled.label}${value}  [${it.labeled.box.map((v) => v.toFixed(0)).join(", ")}]`;
   } else $("labeled").textContent = "(no box)";
   const list = $("candidates"); list.innerHTML = "";
   if (hide) list.textContent = it.kind === "extra" ? "(hidden: the dashed box is where the model saw something)" : "(hidden until you decide)";
-  else if (!it.predicted.length) list.textContent = it.candidate != null ? `nothing; best ${it.labeled.label} candidate ${it.candidate.toFixed(2)}` : "nothing at all";
+  else if (!it.predicted.length) list.textContent = it.kind === "proposal" ? `unsure (${it.score.toFixed(2)}): fill it in with Edit, or keep it empty`
+    : it.candidate != null ? `nothing; best ${it.labeled.label} candidate ${it.candidate.toFixed(2)}` : "nothing at all";
   else it.predicted.forEach((p, i) => {
     const b = document.createElement("button"); b.className = "candidate";
     const name = p.label || `${data.attribute}=${p.value}`;

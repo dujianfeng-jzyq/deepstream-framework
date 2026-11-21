@@ -1,8 +1,9 @@
 """复核集（docs/training.md §16）。两种格式：
 
-- 按项决定（review_items）：train eval --errors 的不一致（create），在查看器中逐项决定，apply 按决定写回。
+- 按项决定（review_items）：train eval --errors 的不一致（create）与二级模型对已勾选图片的预标注提议
+  （propose，§16.5），在查看器中逐项决定，apply 按决定写回。
 - X-AnyLabeling 目录（本模块）：只含需要核对的图片，在 X-AnyLabeling 中逐张（D 键）核对，改完再应用回来源。
-  用于二级模型的预标注提议（propose，§5.4）与查看器中转交的项（§16.4，名称加 -xany）。
+  用于查看器中转交的项（§16.4，名称加 -xany）。
 
 reviews/<名称>/
   <来源>__<图片>          来源图像的硬链接（工具不改图像）
@@ -56,9 +57,9 @@ def _deferred(root: Path, name: str, record: dict, items: list[dict]) -> Path:
     grouped: dict[tuple[str, str], list[dict]] = {}
     for item in items:
         grouped.setdefault((item["source"], item["image"]), []).append(item)
-    entries = [{"source": source, "image": image, "document": None, "proposed": False,
+    entries = [{"source": source, "image": image,
                 "boxes": [{"id": item["id"], "kind": item["kind"]} for item in found],
-                "lines": [describe_error(item) for item in found]}
+                "lines": [describe_error(item, record.get("attribute")) for item in found]}
                for (source, image), found in sorted(grouped.items())]
     xany = f"{name}-xany"
     header = (f"# review {xany}: boxes deferred from review {name}. Open this folder in X-AnyLabeling, step "
@@ -66,24 +67,15 @@ def _deferred(root: Path, name: str, record: dict, items: list[dict]) -> Path:
     return _write(root, xany, record["model"], record["run"], entries, header)
 
 
-def propose(root: Path, name: str, model: str, run: str, attribute: str, proposals: list[dict]) -> Path:
-    """二级模型的预标注（train prelabel）：副本中没有 attribute 取值的框已由模型填上（proposals 的每项是
-    {"source", "image", "document": 填好的标注, "boxes": [{"box", "parent", "proposed", "confidence"}]}，
-    proposed 为 None 的框模型没有把握、留空）。来源中的标注不变；这些副本是提议，不是修改，apply 写回
-    全部副本（人删掉的副本除外），而不只是改过的。"""
-    entries = []
-    for item in sorted(proposals, key=lambda p: (p["source"], p["image"])):
-        lines = []
-        for box in item["boxes"]:
-            value = (f"{attribute}={box['proposed']} proposed" if box["proposed"] is not None
-                     else f"{attribute} left empty (model unsure)")
-            lines.append(f"[{_box(box['box'])}] {box['parent']}  {value} ({box['confidence']:.2f})")
-        entries.append({**item, "proposed": True, "lines": lines})
-    header = (f"# review {name}: the model filled {attribute} on boxes that had no value. Open this folder in "
-              f"X-AnyLabeling,\n# step through with D, check every listed box, correct and save. Then run: "
-              f"train review apply {name}\n# It writes back every image of this review: delete the .json of "
-              "images you did not check.")
-    return _write(root, name, model, run, entries, header)
+def propose(root: Path, name: str, model: str, run: str, attribute: str,
+            proposals: list[dict]) -> tuple[Path, int, int]:
+    """二级模型对已勾选图片的预标注（train prelabel，§16.5）：每个没有 attribute 取值的框是一项提议，
+    来源不变；人逐项采用、修改或留空，apply 只写回有决定的项。返回 (目录, 项数, 跳过数)。"""
+    target = directory(root, name)
+    _replaceable(target, name)
+    proposals = sorted(proposals, key=lambda p: (p["source"], p["image"]))
+    count, skipped = review_items.create(target, model, run, None, "classify", attribute, proposals, root)
+    return target, count, skipped
 
 
 def _replaceable(target: Path, name: str) -> None:
@@ -110,12 +102,12 @@ def _write(root: Path, name: str, model: str, run: str, entries: list[dict], hea
         name_in_review = f"{source}__{image}"
         paths.link_or_copy(source_image, target / name_in_review)
         copy = xanylabeling.annotation_path(target / name_in_review)
-        document = entry["document"] or json.loads(annotation.read_text(encoding="utf-8"))
+        document = json.loads(annotation.read_text(encoding="utf-8"))
         document = {**document, "imagePath": name_in_review}
         paths.write_json(copy, document)
         items.append({"file": name_in_review, "source": source, "image": image,
                       "source_sha256": paths.sha256(annotation), "copy_sha256": paths.sha256(copy),
-                      **({"proposed": True} if entry["proposed"] else {}), "boxes": entry["boxes"]})
+                      "boxes": entry["boxes"]})
         checklist += [f"[ ] {name_in_review}  {line}" for line in entry["lines"]]
     # 类别与属性文件在来源中生成；图片都来自一个来源时带上它们，在复核目录中就能直接载入。
     if len({entry["source"] for entry in entries}) == 1:
@@ -125,10 +117,6 @@ def _write(root: Path, name: str, model: str, run: str, entries: list[dict], hea
                                        "items": items})
     (target / CHECKLIST).write_text(header + "\n\n" + "\n".join(checklist) + "\n", encoding="utf-8")
     return target
-
-
-def _box(box: list[float]) -> str:
-    return ", ".join(f"{v:.0f}" for v in box)
 
 
 @dataclass
@@ -162,6 +150,9 @@ def _apply_items(root: Path, name: str, target: Path, record: dict) -> Applied:
                             f"and save, then: train review apply {xany.name}")
     for kind, counts in done.stats.items():
         kept, changed = counts.get("kept", 0), counts.get("changed", 0)
+        if kind == "proposal":  # 提议：保留是留空，不说明标注有错
+            result.lines.append(f"  proposal  filled {changed}, left empty {kept}")
+            continue
         result.lines.append(f"  {kind:9} label kept {kept}, label changed {changed} "
                             f"({changed / (kept + changed):.0%} of the decided ones were labeling errors)")
     return result
@@ -185,7 +176,6 @@ def _apply_copies(root: Path, target: Path, record: dict) -> Applied:
         document["imagePath"] = item["image"]
         paths.write_json(annotation, document)
         item["source_sha256"], item["copy_sha256"] = paths.sha256(annotation), paths.sha256(copy)
-        item.pop("proposed", None)  # 提议已写回：之后与普通副本一样，只在再次修改时写回
         result.written.append(f"{item['source']}/{item['image']}")
     if result.written:
         record["applied_at"] = _now()
@@ -248,12 +238,11 @@ def _record(target: Path) -> dict:
 
 
 def _state(target: Path, item: dict) -> str:
-    """副本自复制（或上次应用）以来是否被改过；预标注的提议未写回前都算改过。被删除的副本视为没有改动：
-    不能由此删除来源的标注，也是不写回某个提议的方式。"""
+    """副本自复制（或上次应用）以来是否被改过。被删除的副本视为没有改动：不能由此删除来源的标注。"""
     copy = xanylabeling.annotation_path(target / item["file"])
     if not copy.is_file():
         return "unchanged"
-    if item.get("proposed") or paths.sha256(copy) != item["copy_sha256"]:
+    if paths.sha256(copy) != item["copy_sha256"]:
         return "edited"
     return "unchanged"
 

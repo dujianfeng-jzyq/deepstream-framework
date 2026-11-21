@@ -13,7 +13,7 @@
 框与人给过的取值不动：
 - 未勾选的图片直接写入来源：还没有人确认，与检测模型的预标注同一条规则。通常紧接在父模型的预标注之后运行，
   人在一遍中核对框与属性。
-- 已勾选的图片不写来源：人已经确认过，建立复核集（review.propose），副本中没有取值的框由模型填上，人在
+- 已勾选的图片不写来源：人已经确认过，每个框作为一项提议进入按项决定的复核集（review.propose），人在
   复核集中核对后 train review apply 写回。
 """
 
@@ -41,7 +41,7 @@ class Result:
     written: int = 0
     boxes: int = 0
     skipped: Counter = field(default_factory=Counter)
-    proposals: list = field(default_factory=list)  # 二级模型：已勾选图片的提议（review.propose）
+    proposals: list = field(default_factory=list)  # 二级模型：已勾选图片上每个框的提议（review.propose）
     unsure: int = 0                               # 二级模型：低于 --conf、留空的框
     direct: int = 0                               # 二级模型：直接写入来源的未勾选图片数
     unlabeled: int = 0                            # 二级模型：还没有标注的图片（先预标注父模型）
@@ -150,7 +150,7 @@ def prelabel_attribute(repo: Path, root: Path, spec: dict, source: str, run: str
                        device: str | None = None) -> Result:
     """二级模型：来源中没有 attribute 取值的父类别框（不小于 min_size）裁剪推理，最高类别的概率不低于 conf 时
     填上取值，否则留空。未勾选的图片直接写入来源（选中时记下标注的 sha256，写入前比对：人在工具中保存过的
-    图片跳过）；已勾选的图片作为提议返回给 review.propose，来源不变。boxes 为填上取值的框数，written 为提议
+    图片跳过）；已勾选图片上的框作为提议返回给 review.propose，来源不变。boxes 为填上取值的框数，written 为提议
     涉及的图片数，direct 为直接写入的图片数。"""
     task = tasks.get(spec["task"])
     if source not in spec["data"]["sources"]:
@@ -213,7 +213,13 @@ def prelabel_attribute(repo: Path, root: Path, spec: dict, source: str, run: str
     for name, entry in by_image.items():
         checked, digest = states[name]
         if checked:
-            result.proposals.append({key: entry[key] for key in ("source", "image", "document", "boxes")})
+            # 已勾选：每个框是复核集中的一项提议（§16.5），模型没有把握时没有候选，人填或留空。
+            result.proposals += [{"source": source, "image": name, "split": "-", "kind": "proposal",
+                                  "score": round(box["confidence"], 4),
+                                  "labeled": {"label": box["parent"], "box": box["box"], "value": None},
+                                  "predicted": ([{"value": box["proposed"], "score": round(box["confidence"], 4)}]
+                                                if box["proposed"] is not None else [])}
+                                 for box in entry["boxes"]]
         elif not entry["filled"]:
             pass                                       # 都没把握：来源不变
         elif paths.sha256(xanylabeling.annotation_path(directory / name)) != digest:
@@ -229,7 +235,7 @@ def prelabel_attribute(repo: Path, root: Path, spec: dict, source: str, run: str
         log.setdefault("attribute_batches", []).append({"at": _now(), "model": spec["id"], **model, "conf": conf,
                                                         "attribute": attribute, "images": result.direct})
         paths.write_json(log_path, log)
-    result.written = len(result.proposals)
+    result.written = len({item["image"] for item in result.proposals})
     return result
 
 

@@ -1160,6 +1160,15 @@ class ItemReviewTest(RunTestCase):
         review_viewer.make_server(self.repo, self.root, f"{self.name}-xany", 0, host="127.0.0.1")
 
 
+class DescribeErrorTest(unittest.TestCase):
+    def test_a_proposal_names_the_attribute(self):
+        item = {"kind": "proposal", "split": "-", "score": 0.4, "labeled": {"label": "标志牌(圆牌)",
+                "box": [1, 2, 30, 40], "value": None}, "predicted": [{"value": "是", "score": 0.9}]}
+        self.assertEqual(runs.describe_error(item, "遮挡"), "[1, 2, 30, 40] 标志牌(圆牌)  遮挡=是 proposed (0.90)")
+        self.assertEqual(runs.describe_error({**item, "predicted": []}, "遮挡"),
+                         "[1, 2, 30, 40] 标志牌(圆牌)  遮挡 left empty (model unsure, 0.40)")
+
+
 class DetectMismatchTest(unittest.TestCase):
     """预测与标注的配对（docs/training.md §16.1）。类别 0、1、2；框单位为像素。"""
     A, B = 0, 1
@@ -2570,7 +2579,8 @@ class SecondStagePublishTest(SecondStageTestCase):
         code, out, err = self.train("prelabel", "occ", "--source", "batch-01", "--run", run, "--conf", "0.95")
         self.assertEqual(code, 0, err)
         self.assertIn("0 boxes filled, 2 left empty (below --conf 0.95)", out)   # 已勾选的 extra 与未勾选的 u
-        self.assertIn("遮挡 left empty (model unsure) (0.90)", (folder / "checklist.txt").read_text(encoding="utf-8"))
+        [unsure] = json.loads((folder / "review.json").read_text(encoding="utf-8"))["items"]
+        self.assertEqual((unsure["kind"], unsure["predicted"], unsure["labeled"]["value"]), ("proposal", [], None))
         shutil.rmtree(folder)
 
         code, out, err = self.train("prelabel", "occ", "--source", "batch-01", "--run", run)
@@ -2580,23 +2590,26 @@ class SecondStagePublishTest(SecondStageTestCase):
         self.assertEqual(source_json.read_bytes(), before)                        # 已勾选的图片：来源不变
         self.assertIn("wrote 1 unchecked images of batch-01", out)                # 未勾选的 u 直接写入
         self.assertEqual(xanylabeling.read(self.source() / "u.json").shapes[0].attributes, {"遮挡": "否"})
-        self.assertEqual(sorted(p.name for p in folder.iterdir()),
-                         ["batch-01__extra.jpg", "batch-01__extra.json", "checklist.txt", "m.attributes.json",
-                          "m.classes.txt", "review.json"])
-        copy = json.loads((folder / "batch-01__extra.json").read_text(encoding="utf-8"))
-        self.assertEqual([shape["attributes"].get("遮挡") for shape in copy["shapes"]], ["否", None, "未知", None])
-        self.assertIn("[ ] batch-01__extra.jpg  [300, 300, 400, 400] 标志牌(圆牌)  遮挡=否 proposed (0.90)",
-                      (folder / "checklist.txt").read_text(encoding="utf-8"))
-        # 提议在写回之前都算未应用的修改：prepare 提醒，同名复核集不会被替换。
-        self.assertIn(f"warning: review {name} has 1 edited annotations that are not applied",
-                      self.train("prepare", "occ")[1])
+        self.assertIn(f"review {name}: 1 boxes of checked images", out)
+        self.assertIn(f"train review serve {name}", out)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["decisions.json", "review.json"])
+        [item] = json.loads((folder / "review.json").read_text(encoding="utf-8"))["items"]
+        self.assertEqual((item["kind"], item["labeled"]["box"], item["labeled"]["shape"], item["predicted"]),
+                         ("proposal", [300, 300, 400, 400], 0, [{"value": "否", "score": 0.9}]))
+        # 提议不会自动写回：没有决定时 apply 不做任何事。
+        self.assertIn("applied 0 decisions", self.train("review", "apply", name)[1])
+        self.assertEqual(source_json.read_bytes(), before)
+        review_items.decide(folder, item["id"], {"action": "accept"}, CLASSES)
+        # 有未写回的决定：prepare 提醒，同名复核集不会被重新预标注替换。
+        self.assertIn(f"warning: review {name} has 1 decisions that are not applied", self.train("prepare", "occ")[1])
         self.assertIn("not applied yet", self.train("prelabel", "occ", "--source", "batch-01", "--run", run)[2])
         code, out, err = self.train("review", "apply", name)
         self.assertEqual(code, 0, err)
-        self.assertIn("wrote 1 annotations back, 0 unchanged", out)
+        self.assertIn("applied 1 decisions, wrote 1 annotations back", out)
+        self.assertIn("proposal  filled 1, left empty 0", out)
         written = json.loads(source_json.read_text(encoding="utf-8"))
         self.assertEqual((written["imagePath"], written["shapes"][0]["attributes"]["遮挡"]), ("extra.jpg", "否"))
-        self.assertIn("wrote 0 annotations back, 1 unchanged", self.train("review", "apply", name)[1])
+        self.assertEqual([s["attributes"].get("遮挡") for s in written["shapes"]], ["否", None, "未知", None])
         shutil.rmtree(folder)
         code, out, _ = self.train("prelabel", "occ", "--source", "batch-01", "--run", run)
         self.assertIn("no boxes without 遮挡: nothing to prelabel", out)

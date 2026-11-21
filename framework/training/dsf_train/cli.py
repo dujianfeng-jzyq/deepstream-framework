@@ -243,10 +243,11 @@ def main(argv: list[str] | None = None) -> int:
                 _print(labeling.refresh(repo, root, [args.source]))
             if result.proposals:
                 review_name = f"{model['id']}-prelabel-{args.source}"
-                target = review.propose(root, review_name, model["id"], used["run"], attribute, result.proposals)
-                print(f"review {review_name}: {target}\n  open it in X-AnyLabeling and step through with D (the boxes "
-                      f"are in {review.CHECKLIST}); correct and save, then: train review apply {review_name}\n"
-                      "  apply writes back every image of the review: delete the .json of images you did not check")
+                target, count, _ = review.propose(root, review_name, model["id"], used["run"], attribute,
+                                                  result.proposals)
+                print(f"review {review_name}: {count} boxes of checked images in {target}\n  open it in the viewer "
+                      f"and take, correct or leave empty each proposal: train review serve {review_name}\n"
+                      f"  then write the decided ones back: train review apply {review_name}")
             elif not result.direct and not result.unsure:
                 print(f"  no boxes without {attribute}: nothing to prelabel")
         elif args.command == "prelabel":
