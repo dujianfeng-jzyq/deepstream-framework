@@ -31,7 +31,7 @@ output_layout: softmax
 # 图片的采集组，两级模型的测试集来自同一批图片。ignore_classes 列出不收入的属性值（例如“未知”）。
 # 不外扩：二级 nvinfer 裁剪的就是检测框本身，训练样本与现场一致。
 data:
-  sources: [road-assets]
+  sources: [road-assets, occlusion-01]
   ignore_classes: [未知]
   from_parent:
     attribute: 遮挡
