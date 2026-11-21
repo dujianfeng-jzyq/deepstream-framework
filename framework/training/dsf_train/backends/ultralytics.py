@@ -25,8 +25,9 @@ LAYOUTS = {"detect": ("xyxy-confidence-class_id",), "classify": ("softmax",)}
 # 分类视图中类别目录的名字：Ultralytics（torchvision ImageFolder）按目录名排序决定类别号，补零的序号
 # 排序后就是 classes 的顺序。
 CLASS_DIR_DIGITS = 3
-# 分类推理时每次交给 Ultralytics 的图片数。
-PREDICT_CHUNK = 256
+# 每次交给 Ultralytics 推理的图片数。路径列表在 8.3 中先全部读成 PIL 图像、作为一个批次推理（不看 batch），
+# 所以块的大小就是批次大小：分类的裁剪很小；检测按 640 输入时 64 张约占 2.7 GiB 显存，取 16。
+PREDICT_CHUNK = {"classify": 256, "detect": 16}
 # 检测头的原始输出 [batch, 4 + 类别数, 候选数]：中心点与宽高（输入像素）后接各类别分数。
 # [cx, cy, w, h] 乘以它得到 [x1, y1, x2, y2]。
 _XYWH_TO_XYXY = [[1.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 1.0], [-0.5, 0.0, 0.5, 0.0], [0.0, -0.5, 0.0, 0.5]]
@@ -210,20 +211,23 @@ def predict(task: str, weights: Path, images: list[Path], options: dict, conf: f
         # 分块交给 Ultralytics：一次给它数千个路径会打开过多文件（训练划分的裁剪有数千个）。
         with _settings(workdir):
             model = YOLO(str(weights), task=task)
-            for start in range(0, len(images), PREDICT_CHUNK):
-                chunk = [str(path) for path in images[start:start + PREDICT_CHUNK]]
+            for start in range(0, len(images), PREDICT_CHUNK[task]):
+                chunk = [str(path) for path in images[start:start + PREDICT_CHUNK[task]]]
                 for result in model.predict(chunk, stream=True, verbose=False, **_inference_arguments(options)):
                     probs = [float(v) for v in result.probs.data.tolist()]
                     top = max(range(len(probs)), key=probs.__getitem__)
                     yield [{"class": top, "score": probs[top], "probs": probs}]
         return
+    # 同样分块：预标注一个来源、错误复核一个划分，都可能有数千张图片。
     with _settings(workdir):
         model = YOLO(str(weights), task=task)
-        for result in model.predict([str(path) for path in images], conf=conf, stream=True, verbose=False,
-                                    agnostic_nms=agnostic, **_inference_arguments(options)):
-            boxes = result.boxes
-            yield [{"class": int(c), "box": [float(v) for v in xyxy], "score": float(s)}
-                   for xyxy, c, s in zip(boxes.xyxy.tolist(), boxes.cls.tolist(), boxes.conf.tolist())]
+        for start in range(0, len(images), PREDICT_CHUNK[task]):
+            chunk = [str(path) for path in images[start:start + PREDICT_CHUNK[task]]]
+            for result in model.predict(chunk, conf=conf, stream=True, verbose=False, agnostic_nms=agnostic,
+                                        **_inference_arguments(options)):
+                boxes = result.boxes
+                yield [{"class": int(c), "box": [float(v) for v in xyxy], "score": float(s)}
+                       for xyxy, c, s in zip(boxes.xyxy.tolist(), boxes.cls.tolist(), boxes.conf.tolist())]
 
 
 def export(task: str, weights: Path, layout: str, size: tuple[int, int], settings: dict, target: Path,

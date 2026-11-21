@@ -133,9 +133,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("run")
     p.add_argument("--dataset", help="dataset id (defaults to the latest prepared, by train prepare or run)")
     p.add_argument("--errors", action="store_true",
-                   help="classify: list the misclassified crops instead (most confident first)")
+                   help="list the boxes where the model disagrees with the labels instead (most disagreeing first) "
+                        "and make a review of them")
     p.add_argument("--split", choices=("test", "val", "train"), action="append",
                    help="split for --errors (repeat for several; default test)")
+    p.add_argument("--conf", type=float, help="detect --errors: confidence of the predictions compared with the "
+                                              "labels (default 0.25)")
     p.add_argument("--device", help="inference device, e.g. 1 or cpu (defaults to TRAIN_DEVICE, then the run's device)")
 
     p = commands.add_parser("review", help="list reviews, or apply the labels fixed in one back to its sources")
@@ -291,7 +294,8 @@ def main(argv: list[str] | None = None) -> int:
                 splits = list(dict.fromkeys(args.split or ["test"]))
                 found = []
                 for split_name in splits:
-                    document = runs.errors(root, model, args.run, args.dataset, split_name, args.device)
+                    document = runs.errors(root, model, args.run, args.dataset, split_name, args.device,
+                                           0.25 if args.conf is None else args.conf)
                     print("\n".join(runs.errors_report(document, root, limit=10)))
                     print(f"  all of them: {paths.run_dir(root, model['id'], args.run) / runs.EVAL}/"
                           f"{document['dataset']}/errors-{split_name}.json")
@@ -302,8 +306,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"review {name}: {target}\n  open it in X-AnyLabeling and step through with D (the boxes to "
                           f"check are in {review.CHECKLIST}); fix and save, then: train review apply {name}")
             else:
-                if args.split:
-                    raise TrainError("--split goes with --errors")
+                if args.split or args.conf is not None:
+                    raise TrainError("--split and --conf go with --errors")
                 _evaluate(root, model, args.run, args.dataset, args.device)
         elif args.command == "review":
             if args.action is None:

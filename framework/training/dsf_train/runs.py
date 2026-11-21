@@ -19,7 +19,7 @@ from pathlib import Path
 
 from dsf_deploy import models, naming
 
-from . import backends, dataset, paths, spec as specs, tasks
+from . import backends, dataset, paths, spec as specs, tasks, xanylabeling
 from .errors import TrainError
 
 SCHEMA = 1
@@ -302,14 +302,23 @@ def evaluate_as(root: Path, spec: dict, run: str, dataset_id: str, mapping: dict
     return document
 
 
+KINDS = ("class", "duplicate", "loose", "extra", "missed")
+
+
 def errors(root: Path, spec: dict, run: str, dataset_id: str | None = None, split_name: str = "test",
-           device: str | None = None) -> dict:
-    """二级分类模型在一个划分上分错的裁剪，按错误预测的置信度从高到低：置信度高的错误最可能是标错了，
-    逐个在 X-AnyLabeling 中核对。写入 eval/<数据集>/errors-<划分>.json。训练划分上的结果偏乐观
-    （模型见过这些样本），仍能找出与模型强烈不一致的标注。"""
+           device: str | None = None, conf: float = 0.25) -> dict:
+    """模型与标注在一个划分上不一致的框，按模型的反对程度从高到低：反对得越强，越可能是标错了
+    （docs/training.md §16.1）。写入 eval/<数据集>/errors-<划分>.json。训练划分上的结果偏乐观
+    （模型见过这些样本），仍能找出与模型强烈不一致的标注。conf 只用于检测。
+
+    每项：{"source", "image", "split", "kind", "score", "labeled", "predicted"}。检测的 labeled 是
+    {"label", "box"}（多检时为 None），predicted 是候选组 [{"label", "box", "score"}]，漏检另有 "candidate"；
+    二级分类的 labeled 是 {"label": 父类别, "box", "value": 标注的取值}，predicted 是 [{"value", "score"}]。"""
     task = tasks.get(spec["task"])
-    if task.NAME != "classify":
-        raise TrainError(f"--errors lists misclassified crops of classify models; {spec['id']} is a {task.NAME} model")
+    if task.NAME not in ("classify", "detect"):
+        raise TrainError(f"--errors is not supported for task {task.NAME}")
+    if not 0.0 < conf <= 1.0:
+        raise TrainError(f"--conf must be in (0, 1], not {conf}")
     run_dir, record = load(root, spec["id"], run)
     if record["status"] != "completed":
         raise TrainError(f"run {run} is {record['status']}; only completed runs can be evaluated")
@@ -317,41 +326,146 @@ def errors(root: Path, spec: dict, run: str, dataset_id: str | None = None, spli
         raise TrainError(f"run {run} was trained with other classes than {spec['id']}/model.yaml has now")
     dataset_id, directory, manifest = dataset.locate(root, spec, dataset_id)
     backend = backends.get(record["backend"]["name"], task.NAME)
-    found = backend.crops(directory / paths.VIEW / backend.NAME, split_name)
-    if not found:
-        raise TrainError(f"the {split_name} split of dataset {dataset_id} has no crops")
-    samples = {Path(sample["source"] + "__" + sample["image"]).stem: sample for sample in manifest["samples"]}
     options = inference_options(record["options"], device)
+    weights = run_dir / TRAIN / backend.BEST
+    if task.NAME == "classify":
+        found, counted = _classify_errors(root, spec, backend, weights, options, directory, manifest, split_name)
+        document = {"crops": counted}
+    else:
+        found, counted = _detect_errors(root, spec, backend, weights, options, manifest, split_name, conf)
+        document = {"images": counted, "conf": conf}
+    if not counted:
+        raise TrainError(f"the {split_name} split of dataset {dataset_id} is empty")
+    found.sort(key=lambda e: -e["score"])
+    document = {"schema": SCHEMA, "run": run, "task": task.NAME, "dataset": dataset_id, "split": split_name,
+                **document, "errors": found, "evaluated_at": _now()}
+    paths.write_json(run_dir / EVAL / dataset_id / f"errors-{split_name}.json", document)
+    return document
+
+
+def _classify_errors(root, spec, backend, weights, options, directory, manifest, split_name):
+    """二级分类：父类别框的裁剪上最高类别与标注不同。"""
+    found = backend.crops(directory / paths.VIEW / backend.NAME, split_name)
+    samples = {Path(sample["source"] + "__" + sample["image"]).stem: sample for sample in manifest["samples"]}
+    classes = spec["classes"]
     wrong = []
-    predictions = backend.predict(task.NAME, run_dir / TRAIN / backend.BEST, [path for path, _ in found], options,
-                                  0.0, root / paths.PRETRAINED, agnostic=False)
+    predictions = backend.predict("classify", weights, [path for path, _ in found], options, 0.0,
+                                  root / paths.PRETRAINED, agnostic=False)
     for (path, actual), [prediction] in zip(found, predictions):
         if prediction["class"] == actual:
             continue
         stem, _, number = path.stem.rpartition("__")
         sample = samples[stem]
         item = sample["objects"][int(number)]
-        wrong.append({"source": sample["source"], "image": sample["image"], "box": item["box"], "split": split_name,
-                      "parent": item.get("parent"), "label": spec["classes"][actual],
-                      "predicted": spec["classes"][prediction["class"]], "confidence": round(prediction["score"], 4),
+        score = round(prediction["score"], 4)
+        wrong.append({"source": sample["source"], "image": sample["image"], "split": split_name, "kind": "class",
+                      "score": score,
+                      "labeled": {"label": item.get("parent"), "box": item["box"], "value": classes[actual]},
+                      "predicted": [{"value": classes[prediction["class"]], "score": score}],
                       "crop": str(path)})
-    wrong.sort(key=lambda e: -e["confidence"])
-    document = {"schema": SCHEMA, "run": run, "dataset": dataset_id, "split": split_name, "crops": len(found),
-                "errors": wrong, "evaluated_at": _now()}
-    paths.write_json(run_dir / EVAL / dataset_id / f"errors-{split_name}.json", document)
-    return document
+    return wrong, len(found)
+
+
+def _detect_errors(root, spec, backend, weights, options, manifest, split_name, conf):
+    """检测：按类别分别做 NMS（与评估和现场相同），候选组与标注框配对（tasks.detect.mismatches）。"""
+    task = tasks.get("detect")
+    samples = [sample for sample in manifest["samples"] if sample["split"] == split_name]
+    classes = spec["classes"]
+    ignore = set(spec["data"].get("ignore_classes") or [])
+    images = [paths.source_dir(root, sample["source"]) / sample["image"] for sample in samples]
+    predictions = backend.predict("detect", weights, images, options, min(conf, task.CANDIDATE_FLOOR),
+                                  root / paths.PRETRAINED, agnostic=False)
+    found = []
+    for sample, path, predicted in zip(samples, images, predictions):
+        width, height = sample["width"], sample["height"]
+        predicted = [{**p, "box": [min(max(p["box"][0], 0.0), width), min(max(p["box"][1], 0.0), height),
+                                   min(max(p["box"][2], 0.0), width), min(max(p["box"][3], 0.0), height)]}
+                     for p in predicted]
+        ignored = _ignored_boxes(path, ignore) if ignore else []
+        for item in task.mismatches(sample["objects"], ignored, predicted, conf):
+            labeled = sample["objects"][item["labeled"]] if item["labeled"] is not None else None
+            entry = {"source": sample["source"], "image": sample["image"], "split": split_name,
+                     "kind": item["kind"], "score": round(item["score"], 4),
+                     "labeled": {"label": classes[labeled["class"]], "box": labeled["box"]} if labeled else None,
+                     "predicted": [{"label": classes[p["class"]], "box": [round(v, 2) for v in p["box"]],
+                                    "score": round(p["score"], 4)} for p in item["predicted"]]}
+            if item["kind"] == "missed":
+                entry["candidate"] = None if item["candidate"] is None else round(item["candidate"], 4)
+            found.append(entry)
+    return found, len(samples)
+
+
+def _ignored_boxes(image: Path, ignore: set[str]) -> list[list[float]]:
+    """标注中 data.ignore_classes 的框（不进入数据集，例如“待定”）：与它们重叠的预测不算多检。"""
+    annotation = xanylabeling.annotation_path(image)
+    if not annotation.is_file():
+        return []
+    shapes = xanylabeling.read(annotation).shapes
+    return [[min(p[0] for p in s.points), min(p[1] for p in s.points), max(p[0] for p in s.points),
+             max(p[1] for p in s.points)] for s in shapes
+            if s.label in ignore and s.shape_type == "rectangle" and len(s.points) >= 2]
+
+
+def describe_error(entry: dict) -> str:
+    """一项错误的一行说明（报告与复核清单共用），不含来源与图片。"""
+    labeled, predicted = entry["labeled"], entry["predicted"]
+    if labeled and "value" in labeled:  # 二级分类
+        return (f"[{_box_text(labeled['box'])}] {labeled['label'] or ''}  labeled {labeled['value']}, model says "
+                f"{predicted[0]['value']} ({predicted[0]['score']:.2f})  {entry['split']}")
+    candidates = ", ".join(f"{p['label']} {p['score']:.2f}" for p in predicted)
+    kind = entry["kind"]
+    if kind == "extra":
+        text = f"[{_box_text(predicted[0]['box'])}] not labeled; model says {candidates} (a missing box?)"
+    elif kind == "missed":
+        seen = (f"best {labeled['label']} candidate {entry['candidate']:.2f}" if entry.get("candidate") is not None
+                else "no candidate at all")
+        text = f"[{_box_text(labeled['box'])}] labeled {labeled['label']}; model found nothing ({seen})"
+    elif kind == "loose":
+        text = (f"[{_box_text(labeled['box'])}] labeled {labeled['label']}; model's box "
+                f"[{_box_text(predicted[0]['box'])}] says {candidates}")
+    elif kind == "duplicate":
+        text = f"[{_box_text(labeled['box'])}] labeled {labeled['label']}; model says {candidates} (also other classes)"
+    else:
+        text = f"[{_box_text(labeled['box'])}] labeled {labeled['label']}; model says {candidates}"
+    return f"{kind:9} {text}  {entry['split']}"
+
+
+def _box_text(box: list[float]) -> str:
+    return ", ".join(f"{v:.0f}" for v in box)
 
 
 def errors_report(document: dict, root: Path, limit: int = 40) -> list[str]:
     errors_ = document["errors"]
-    lines = [f"{len(errors_)} of {document['crops']} crops in the {document['split']} split are misclassified by run "
-             f"{document['run']} (most confident first; check these labels in X-AnyLabeling):"]
+    if document["task"] == "classify":
+        lines = [f"{len(errors_)} of {document['crops']} crops in the {document['split']} split are misclassified "
+                 f"by run {document['run']} (most confident first; check these labels):"]
+    else:
+        counts = {kind: sum(e["kind"] == kind for e in errors_) for kind in KINDS}
+        lines = [f"{len(errors_)} boxes in the {document['split']} split ({document['images']} images) disagree with "
+                 f"run {document['run']} at --conf {document['conf']}: "
+                 + ", ".join(f"{counts[kind]} {kind}" for kind in KINDS)]
+        lines += _class_table(errors_)
+        lines.append("  most disagreeing first (most likely mislabeled):")
     for entry in errors_[:limit]:
-        box = ", ".join(f"{v:.0f}" for v in entry["box"])
-        lines.append(f"  labeled {entry['label']}, predicted {entry['predicted']} {entry['confidence']:.3f}  "
-                     f"{paths.source_dir(root, entry['source']) / entry['image']}  [{box}] {entry['parent'] or ''}")
+        lines.append(f"  {describe_error(entry)}  {paths.source_dir(root, entry['source']) / entry['image']}")
     if len(errors_) > limit:
         lines.append(f"  … and {len(errors_) - limit} more")
+    return lines
+
+
+def _class_table(errors_: list[dict]) -> list[str]:
+    """检测：每个类别各类错误的数量；多检计在模型给出的类别上，其余计在标注的类别上。"""
+    rows: dict[str, dict[str, int]] = {}
+    for entry in errors_:
+        name = entry["labeled"]["label"] if entry["labeled"] else entry["predicted"][0]["label"]
+        row = rows.setdefault(name, dict.fromkeys(KINDS, 0))
+        row[entry["kind"]] += 1
+    if not rows:
+        return []
+    width = max(dataset.display_width(name) for name in [*rows, "class"])
+    lines = [f"  {dataset.pad('class', width)}  " + " ".join(f"{kind:>9}" for kind in KINDS)]
+    for name, row in sorted(rows.items(), key=lambda item: -sum(item[1].values())):
+        lines.append(f"  {dataset.pad(name, width)}  " + " ".join(f"{row[kind]:9d}" for kind in KINDS))
     return lines
 
 

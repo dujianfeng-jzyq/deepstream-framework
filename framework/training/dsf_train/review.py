@@ -1,5 +1,5 @@
-"""复核集：只含需要核对的图片的目录，在 X-AnyLabeling 中逐张（D 键）核对，改完再应用回来源（docs/training.md §7）。
-两种来源：train eval --errors 的错分（create），与二级模型的预标注（propose，§5.4）。
+"""复核集：只含需要核对的图片的目录，在 X-AnyLabeling 中逐张（D 键）核对，改完再应用回来源（docs/training.md §16.4）。
+两种来源：train eval --errors 的不一致（create），与二级模型的预标注（propose，§5.4）。
 
 reviews/<名称>/
   <来源>__<图片>          来源图像的硬链接（工具不改图像）
@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import labeling, paths, xanylabeling
+from .runs import describe_error
 from .errors import TrainError
 
 REVIEWS = "reviews"
@@ -44,10 +45,9 @@ def create(root: Path, name: str, model: str, run: str, errors: list[dict]) -> P
     entries = []
     for (source, image), boxes in sorted(grouped.items()):
         entries.append({"source": source, "image": image, "document": None, "proposed": False,
-                        "boxes": [{k: e[k] for k in ("box", "parent", "label", "predicted", "confidence", "split")}
+                        "boxes": [{k: v for k, v in e.items() if k not in ("source", "image", "crop")}
                                   for e in boxes],
-                        "lines": [f"[{_box(e['box'])}] {e.get('parent') or ''}  labeled {e['label']}, model says "
-                                  f"{e['predicted']} ({e['confidence']:.2f})  {e['split']}" for e in boxes]})
+                        "lines": [describe_error(e) for e in boxes]})
     header = (f"# review {name}: open this folder in X-AnyLabeling, step through with D, fix the labels you disagree "
               f"with\n# and save; then run: train review apply {name}")
     return _write(root, name, model, run, entries, header)

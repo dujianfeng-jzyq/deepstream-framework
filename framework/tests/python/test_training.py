@@ -940,7 +940,7 @@ class RunTest(RunTestCase):
         del os.environ[runs.DEVICE_ENV]
         self.assertEqual(self.train("eval", "m", run)[0], 0)
         self.assertEqual(self.backend.calls[-1][-1], "1")
-        self.assertIn("--split goes with --errors", self.train("eval", "m", run, "--split", "val")[2])
+        self.assertIn("--split and --conf go with --errors", self.train("eval", "m", run, "--split", "val")[2])
 
     def test_the_dataset_must_match_the_classes(self):
         path = spec.path(self.repo, "m")
@@ -952,6 +952,91 @@ class RunTest(RunTestCase):
         self.assertIn("prepared with other classes", err)
         code, _, err = self.train("run", "m", "--dataset", "nope")
         self.assertIn("dataset 'nope' of m does not exist", err)
+
+
+class DetectErrorsTest(RunTestCase):
+    """检测的 --errors：假后端在每张图上给出与标注重合的“标志牌(圆牌)”0.9 和一个越界的“龙门架A”0.4。"""
+
+    def test_boxes_the_model_disagrees_with_are_listed_and_reviewed(self):
+        self.assertEqual(self.train("run", "m")[0], 0)
+        run = self.only_run()
+        test_images = [s for s in json.loads((self.root / "datasets/m" / self.dataset_id / "manifest.json")
+                                             .read_text())["samples"] if s["split"] == "test"]
+        code, out, err = self.train("eval", "m", run, "--errors", "--device", "1")
+        self.assertEqual(code, 0, err)
+        count = len(test_images)
+        self.assertIn(f"{count} boxes in the test split ({count} images) disagree with run {run} at --conf 0.25: "
+                      f"0 class, 0 duplicate, 0 loose, {count} extra, 0 missed", out)
+        self.assertIn("extra     [0, 10, 400, 1080] not labeled; model says 龙门架A 0.40 (a missing box?)  test", out)
+        [(_, _, images, options, conf, agnostic)] = [c for c in self.backend.calls if c[0] == "predict"]
+        self.assertEqual((len(images), options["device"], conf, agnostic), (count, "1", detect.CANDIDATE_FLOOR, False))
+        document = json.loads((self.root / "runs/m" / run / "eval" / self.dataset_id / "errors-test.json").read_text())
+        self.assertEqual({(e["kind"], e["labeled"], e["predicted"][0]["label"]) for e in document["errors"]},
+                         {("extra", None, "龙门架A")})
+        name = f"m-{run}-test"
+        checklist = (self.root / "reviews" / name / "checklist.txt").read_text(encoding="utf-8")
+        self.assertIn("not labeled; model says 龙门架A 0.40", checklist)
+        self.assertIn(f"train review apply {name}", out)
+
+        shutil.rmtree(self.root / "reviews" / name)
+        code, out, err = self.train("eval", "m", run, "--errors", "--conf", "0.5")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"0 boxes in the test split ({count} images)", out)
+        self.assertFalse((self.root / "reviews" / name).exists())
+        self.assertIn("--conf must be in (0, 1]", self.train("eval", "m", run, "--errors", "--conf", "0")[2])
+        self.assertIn("--split and --conf go with --errors", self.train("eval", "m", run, "--conf", "0.5")[2])
+
+
+class DetectMismatchTest(unittest.TestCase):
+    """预测与标注的配对（docs/training.md §16.1）。类别 0、1、2；框单位为像素。"""
+    A, B = 0, 1
+
+    def run_(self, labeled, predictions, ignored=(), conf=0.25):
+        found = detect.mismatches([{"class": c, "box": b} for c, b in labeled], list(ignored),
+                                  [{"class": c, "box": b, "score": s} for c, b, s in predictions], conf)
+        return [(f["kind"], round(f["score"], 4), f["labeled"], [(p["class"], p["score"]) for p in f["predicted"]],
+                 f.get("candidate")) for f in found]
+
+    BOX = [0, 0, 100, 100]
+    NEAR = [2, 2, 102, 102]       # 与 BOX 的 IoU 约 0.92
+
+    def test_a_matching_prediction_is_not_listed(self):
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, self.NEAR, 0.9)]), [])
+
+    def test_another_class_on_the_same_object_is_a_duplicate_whichever_ranks_first(self):
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, self.BOX, 0.6), (self.B, self.NEAR, 0.4)]),
+                         [("duplicate", 0.4, 0, [(self.A, 0.6), (self.B, 0.4)], None)])
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.B, self.BOX, 0.7), (self.A, self.NEAR, 0.5)]),
+                         [("duplicate", 0.7, 0, [(self.B, 0.7), (self.A, 0.5)], None)])
+
+    def test_a_group_without_the_labeled_class_is_a_wrong_class(self):
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.B, self.NEAR, 0.8), (2, self.BOX, 0.3)]),
+                         [("class", 0.8, 0, [(self.B, 0.8), (2, 0.3)], None)])
+
+    def test_a_poorly_overlapping_prediction_is_a_loose_box(self):
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, [40, 0, 140, 100], 0.7)]),   # IoU 0.43
+                         [("loose", 0.7, 0, [(self.A, 0.7)], None)])
+
+    def test_unmatched_predictions_are_extra_and_unmatched_labels_missed(self):
+        far = [500, 500, 600, 600]
+        self.assertEqual(self.run_([(self.A, self.BOX), (self.B, [200, 200, 300, 300])],
+                                   [(self.A, far, 0.9), (self.B, far, 0.5), (self.A, self.NEAR, 0.1)]),
+                         [("extra", 0.9, None, [(self.A, 0.9), (self.B, 0.5)], None),
+                          ("missed", 0.9, 0, [], 0.1),          # 模型看到了，分数低于 conf
+                          ("missed", 1.0, 1, [], None)])        # 完全没看到
+
+    def test_predictions_on_ignored_boxes_are_not_extra(self):
+        self.assertEqual(self.run_([], [(self.A, self.BOX, 0.9)], ignored=[self.NEAR]), [])
+
+    def test_a_same_class_overlap_left_by_the_nms_stays_in_its_group(self):
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, self.BOX, 0.9), (self.A, [0, 0, 100, 150], 0.5)]),
+                         [])
+
+    def test_each_label_takes_one_group(self):
+        other = [0, 0, 100, 90]   # 与 BOX 的 IoU 0.9：重复的标注框，模型只给了一个框
+        self.assertEqual(self.run_([(self.A, self.BOX), (self.A, other)],
+                                   [(self.A, self.BOX, 0.9), (self.A, [200, 0, 300, 100], 0.8)]),
+                         [("extra", 0.8, None, [(self.A, 0.8)], None), ("missed", 1.0, 1, [], None)])
 
 
 class PrelabelTest(RunTestCase):
@@ -1304,6 +1389,31 @@ class UltralyticsPredictTest(unittest.TestCase):
                 self.assertEqual(sources_, ["/a.jpg", "/b.jpg"])
                 self.assertEqual(arguments, {"conf": 0.25, "stream": True, "verbose": False,
                                              "agnostic_nms": agnostic, "imgsz": 640, "device": "0"})
+
+
+    def test_detection_images_go_to_ultralytics_in_chunks_of_one_batch(self):
+        """Ultralytics 把路径列表全部读入、作为一个批次推理：数千张图片要分块，否则显存不足。"""
+        chunks = []
+
+        class YOLO:
+            def __init__(self, weights, task):
+                pass
+
+            def predict(self, sources, **arguments):
+                chunks.append(list(sources))
+                return [types.SimpleNamespace(boxes=types.SimpleNamespace(
+                    xyxy=types.SimpleNamespace(tolist=lambda: [[0, 0, 1, 1]]),
+                    cls=types.SimpleNamespace(tolist=lambda: [0]),
+                    conf=types.SimpleNamespace(tolist=lambda s=s: [float(s[1:-4])]))) for s in sources]
+
+        stub = types.SimpleNamespace(YOLO=YOLO, settings=types.SimpleNamespace(update=lambda _: None))
+        images = [Path(f"/{index}.jpg") for index in range(40)]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("sys.modules", {"ultralytics": stub}), \
+                mock.patch.object(ultralytics, "use_cjk_font"):
+            results = list(ultralytics.predict("detect", Path(tmp) / "best.pt", images, {}, 0.01, Path(tmp),
+                                               agnostic=False))
+        self.assertEqual([len(chunk) for chunk in chunks], [16, 16, 8])
+        self.assertEqual([r[0]["score"] for r in results], [float(index) for index in range(40)])
 
 
 class CorrectionsTest(unittest.TestCase):
@@ -2206,14 +2316,12 @@ class SecondStagePublishTest(SecondStageTestCase):
         code, out, err = self.train("eval", "occ", run, "--errors", "--split", "train")
         self.assertEqual(code, 0, err)
         self.assertIn("2 of 4 crops in the train split are misclassified", out)
-        self.assertIn("labeled 是, predicted 否 0.900", out)
-        self.assertIn("[10, 10, 110, 90] 标志牌(圆牌)", out)
+        self.assertIn("[10, 10, 110, 90] 标志牌(圆牌)  labeled 是, model says 否 (0.90)  train", out)
         [dataset_id] = [p.name for p in (self.root / "runs/occ" / run / "eval").iterdir()]
         document = json.loads((self.root / "runs/occ" / run / "eval" / dataset_id / "errors-train.json").read_text())
-        self.assertEqual({(e["label"], e["predicted"], e["source"]) for e in document["errors"]},
-                         {("是", "否", "batch-01")})
-        self.assertIn("--split goes with --errors", self.train("eval", "occ", run, "--split", "val")[2])
-        self.assertIn("lists misclassified crops of classify models", self.train("eval", "m", run, "--errors")[2])
+        self.assertEqual({(e["kind"], e["labeled"]["value"], e["predicted"][0]["value"], e["source"])
+                          for e in document["errors"]}, {("class", "是", "否", "batch-01")})
+        self.assertIn("--split and --conf go with --errors", self.train("eval", "occ", run, "--split", "val")[2])
 
     def review_of_train_errors(self):
         self.assertEqual(self.train("prepare", "occ")[0], 0)

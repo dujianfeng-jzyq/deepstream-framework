@@ -127,6 +127,73 @@ def corrections(predicted: list[dict], annotation: Annotation, label: str | None
     return Counter(kept=len(used_p), removed=len(proposed) - len(used_p), added=len(final) - len(used_f))
 
 
+# 错误复核（docs/training.md §16.1）：模型与标注不一致的框。
+GROUP_IOU = 0.5     # 不同类别的预测重叠到这个程度视为模型对同一个目标给出的几个类别
+MATCH_IOU = 0.5     # 候选组与标注框配对
+LOOSE_IOU = 0.3     # 配不上的组与标注框重叠到这个程度为“框不准”
+CANDIDATE_FLOOR = 0.01  # 推理保留的最低分数：漏检项附带低于 --conf 的最高同类候选
+
+
+def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: list[dict], conf: float) -> list[dict]:
+    """一张图片上预测与标注的不一致。labeled 是标注框 [{"class", "box"}]，ignored 是 data.ignore_classes 的框，
+    predictions 是按类别分别做 NMS 的预测 [{"class", "box", "score"}]（可以含低于 conf 的低分候选）。
+    返回 [{"kind", "score", "labeled": 标注框的下标或 None, "predicted": [预测，按分数从高到低], "candidate"}]，
+    kind 为 class、duplicate、loose、extra、missed；score 是模型的反对程度；candidate 只用于漏检。"""
+    confident = sorted((p for p in predictions if p["score"] >= conf), key=lambda p: -p["score"])
+    confident = [p for p in confident if all(_iou(p["box"], box) < MATCH_IOU for box in ignored)]
+    # 候选组：按分数从高到低，与某组最高的框重叠到 GROUP_IOU 的并入该组。按类别 NMS 之后同一类别仍可能留下
+    # 重叠的框（后端的 NMS 阈值高于 GROUP_IOU），组内每个类别只保留分数最高的一个。
+    groups: list[list[dict]] = []
+    for prediction in confident:
+        group = next((g for g in groups if _iou(g[0]["box"], prediction["box"]) >= GROUP_IOU), None)
+        if group is None:
+            groups.append([prediction])
+        elif all(member["class"] != prediction["class"] for member in group):
+            group.append(prediction)
+
+    def overlap(group: list[dict], box: list[float]) -> float:
+        return max(_iou(member["box"], box) for member in group)
+
+    found, free_groups, free_labels = [], [], set(range(len(labeled)))
+    for group in groups:
+        best = max(free_labels, key=lambda j: (overlap(group, labeled[j]["box"]), -j), default=None)
+        if best is None or overlap(group, labeled[best]["box"]) < MATCH_IOU:
+            free_groups.append(group)
+            continue
+        free_labels.discard(best)
+        label = labeled[best]["class"]
+        others = [member for member in group if member["class"] != label]
+        if not others:
+            continue
+        if len(others) < len(group):
+            found.append({"kind": "duplicate", "score": others[0]["score"], "labeled": best, "predicted": group})
+        else:
+            found.append({"kind": "class", "score": group[0]["score"], "labeled": best, "predicted": group})
+    pairs = sorted(((overlap(group, labeled[j]["box"]), i, j) for i, group in enumerate(free_groups)
+                    for j in free_labels), key=lambda pair: (-pair[0], pair[1], pair[2]))
+    loose_groups = set()
+    for value, i, j in pairs:
+        if value < LOOSE_IOU:
+            break
+        if i not in loose_groups and j in free_labels:
+            loose_groups.add(i)
+            free_labels.discard(j)
+            group = free_groups[i]
+            found.append({"kind": "loose", "score": group[0]["score"], "labeled": j, "predicted": group})
+    for i, group in enumerate(free_groups):
+        if i not in loose_groups:
+            found.append({"kind": "extra", "score": group[0]["score"], "labeled": None, "predicted": group})
+    # 漏检的候选只取低于 conf 的预测：高于它的都已在某个组中，配给了别的框（例如同一目标上重复的标注框，
+    # 那正是要人看的），不能说明模型看到了这一个。
+    for j in sorted(free_labels):
+        scores = [p["score"] for p in predictions if p["score"] < conf and p["class"] == labeled[j]["class"]
+                  and _iou(p["box"], labeled[j]["box"]) >= MATCH_IOU]
+        candidate = max(scores, default=None)
+        found.append({"kind": "missed", "score": 1.0 - (candidate or 0.0), "labeled": j, "predicted": [],
+                      "candidate": candidate})
+    return found
+
+
 def _box(points) -> list[float]:
     xs, ys = [p[0] for p in points], [p[1] for p in points]
     return [min(xs), min(ys), max(xs), max(ys)]
