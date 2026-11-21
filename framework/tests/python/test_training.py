@@ -19,8 +19,8 @@ from unittest import mock
 
 from deploy_support import ROOT
 from dsf_deploy import classes as class_diff, models
-from dsf_train import (backends, cli, dataset, labeling, media, paths, publish, runs, sources, spec,
-                       split, update, xanylabeling)
+from dsf_train import (backends, cli, dataset, labeling, media, paths, publish, review_items, review_viewer, runs,
+                       sources, spec, split, update, xanylabeling)
 from dsf_train.backends import ultralytics
 from dsf_train.tasks import classify, detect
 from dsf_train.errors import TrainError
@@ -974,9 +974,10 @@ class DetectErrorsTest(RunTestCase):
         self.assertEqual({(e["kind"], e["labeled"], e["predicted"][0]["label"]) for e in document["errors"]},
                          {("extra", None, "龙门架A")})
         name = f"m-{run}-test"
-        checklist = (self.root / "reviews" / name / "checklist.txt").read_text(encoding="utf-8")
-        self.assertIn("not labeled; model says 龙门架A 0.40", checklist)
-        self.assertIn(f"train review apply {name}", out)
+        record = json.loads((self.root / "reviews" / name / "review.json").read_text(encoding="utf-8"))
+        self.assertEqual([(i["kind"], i["labeled"], i["predicted"][0]["label"]) for i in record["items"]],
+                         [("extra", None, "龙门架A")] * count)
+        self.assertIn(f"train review serve {name}", out)
 
         shutil.rmtree(self.root / "reviews" / name)
         code, out, err = self.train("eval", "m", run, "--errors", "--conf", "0.5")
@@ -985,6 +986,178 @@ class DetectErrorsTest(RunTestCase):
         self.assertFalse((self.root / "reviews" / name).exists())
         self.assertIn("--conf must be in (0, 1]", self.train("eval", "m", run, "--errors", "--conf", "0")[2])
         self.assertIn("--split and --conf go with --errors", self.train("eval", "m", run, "--conf", "0.5")[2])
+
+
+class ItemReviewTest(RunTestCase):
+    """按项决定的复核集（§16.2）与查看器（§16.3）。每张图片有一个“标志牌(圆牌)”框（LABELED）；假后端按图片
+    给出不同的预测，得到各类不一致。"""
+    SIGN = [1345.79, 456.12, 1379.87, 491.62]
+    FAR = [100.0, 100.0, 200.0, 200.0]
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.train("run", "m")[0], 0)
+        self.run_id = self.only_run()
+        manifest = json.loads((self.root / "datasets/m" / self.dataset_id / "manifest.json").read_text())
+        names = sorted(Path(s["image"]).stem for s in manifest["samples"])
+        sign = {"class": 0, "box": self.SIGN, "score": 0.9}
+        self.scenario = {
+            names[0]: [{"class": 1, "box": self.SIGN, "score": 0.8}],                        # 错类
+            names[1]: [sign, {"class": 2, "box": self.FAR, "score": 0.7}],                   # 多检
+            names[2]: [],                                                                    # 漏检
+            names[3]: [sign, {"class": 1, "box": self.SIGN, "score": 0.6}],                  # 重复
+            names[4]: [{"class": 1, "box": self.SIGN, "score": 0.8},
+                       {"class": 2, "box": self.FAR, "score": 0.7}],                         # 同一张图上两项
+        }
+        self.names = names
+
+        def predict(task, weights, images, options, conf, workdir, *, agnostic):
+            for path in images:
+                yield self.scenario.get(path.stem, [sign])
+        self.backend.predict = predict
+        code, out, err = self.train("eval", "m", self.run_id, "--errors", "--split", "train", "--split", "val",
+                                    "--split", "test")
+        self.assertEqual(code, 0, err)
+        self.name = f"m-{self.run_id}-train-val-test"
+        self.folder = self.root / "reviews" / self.name
+        self.items = json.loads((self.folder / "review.json").read_text(encoding="utf-8"))["items"]
+
+    def item(self, index, kind):
+        return next(i for i in self.items if i["image"] == f"{self.names[index]}.jpg" and i["kind"] == kind)
+
+    def decide(self, index, kind, decision):
+        return review_items.decide(self.folder, self.item(index, kind)["id"], decision, CLASSES)
+
+    def shapes(self, index):
+        return json.loads((self.source() / f"{self.names[index]}.json").read_text(encoding="utf-8"))["shapes"]
+
+    def test_items_are_ordered_by_score_and_point_at_their_shape(self):
+        self.assertEqual([(i["kind"], round(i["score"], 2)) for i in self.items],
+                         [("missed", 1.0), ("class", 0.8), ("class", 0.8), ("extra", 0.7), ("extra", 0.7),
+                          ("duplicate", 0.6)])
+        self.assertEqual([i["id"] for i in self.items], ["00001", "00002", "00003", "00004", "00005", "00006"])
+        missed = self.item(2, "missed")
+        self.assertEqual((missed["labeled"]["shape"], missed["labeled"]["attributes"]["遮挡"], missed["candidate"]),
+                         (0, "否", None))
+
+    def test_decisions_are_written_back_and_counted(self):
+        self.decide(0, "class", {"action": "accept"})
+        self.decide(1, "extra", {"action": "edit", "shape": {"label": "防撞桶", "box": [100, 100, 210.123, 200],
+                                                             "attributes": {"破损": "否"}}})
+        self.decide(2, "missed", {"action": "delete"})
+        self.decide(3, "duplicate", {"action": "keep", "hard": True})
+        before = [(self.source() / f"{n}.json").read_bytes() for n in self.names[5:]]
+        code, out, err = self.train("review", "apply", self.name)
+        self.assertEqual(code, 0, err)
+        self.assertIn("applied 4 decisions, wrote 4 annotations back; 6 items, 4 decided, 4 applied", out)
+        self.assertIn("class     label kept 0, label changed 1", out)
+        self.assertIn("duplicate label kept 1, label changed 0 (0% of", out)
+        self.assertEqual([s["label"] for s in self.shapes(0)], ["龙门架A"])
+        self.assertEqual(self.shapes(0)[0]["attributes"]["遮挡"], "否")       # 换类别时属性保留
+        [kept, added] = self.shapes(1)
+        self.assertEqual((added["label"], added["points"], added["attributes"], added["shape_type"]),
+                         ("防撞桶", [[100.0, 100.0], [210.12, 100.0], [210.12, 200.0], [100.0, 200.0]],
+                          {"破损": "否"}, "rectangle"))
+        self.assertEqual(self.shapes(2), [])
+        self.assertTrue(self.shapes(3)[0]["difficult"])
+        self.assertTrue(json.loads((self.source() / f"{self.names[0]}.json").read_text())["checked"])
+        self.assertEqual([(self.source() / f"{n}.json").read_bytes() for n in self.names[5:]], before)
+        self.assertIn("applied 0 decisions", self.train("review", "apply", self.name)[1])
+        self.assertIn("item 00002 is applied already",
+                      self.train_error(lambda: self.decide(0, "class", {"action": "keep"})))
+
+    def train_error(self, call):
+        with self.assertRaises(TrainError) as caught:
+            call()
+        return str(caught.exception)
+
+    def test_later_decisions_on_an_image_apply_after_earlier_ones(self):
+        self.decide(4, "class", {"action": "delete"})
+        self.assertEqual(self.train("review", "apply", self.name)[0], 0)
+        self.decide(4, "extra", {"action": "accept"})
+        code, out, err = self.train("review", "apply", self.name)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([(s["label"], s["points"][0]) for s in self.shapes(4)], [("防撞桶", [100.0, 100.0])])
+
+    def test_invalid_decisions_are_refused(self):
+        for index, kind, decision, message in [
+                (1, "extra", {"action": "delete"}, "no labeled box to delete"),
+                (2, "missed", {"action": "accept"}, "has no candidate 0 to accept"),
+                (0, "class", {"action": "accept", "candidate": 3}, "has no candidate 3"),
+                (0, "class", {"action": "edit", "shape": {"label": "nope", "box": [0, 0, 9, 9]}}, "unknown class"),
+                (0, "class", {"action": "edit", "shape": {"label": "龙门架A", "box": [5, 5, 5.5, 9]}},
+                 "smaller than one pixel"),
+                (0, "class", {"action": "delete", "hard": True}, "this decision leaves none"),
+                (1, "extra", {"action": "keep", "hard": True}, "this decision leaves none"),
+                (0, "class", {"action": "nope"}, "a decision needs an action")]:
+            self.assertIn(message, self.train_error(lambda: self.decide(index, kind, decision)))
+        self.assertEqual(json.loads((self.folder / "decisions.json").read_text())["decisions"], {})
+
+    def test_deferred_boxes_go_to_an_x_anylabeling_folder(self):
+        self.decide(1, "extra", {"action": "defer"})
+        before = (self.source() / f"{self.names[1]}.json").read_bytes()
+        code, out, err = self.train("review", "apply", self.name)
+        self.assertEqual(code, 0, err)
+        xany = self.root / "reviews" / f"{self.name}-xany"
+        self.assertIn(f"1 deferred boxes are in {xany}", out)
+        image_name = f"batch-01__{self.names[1]}.jpg"
+        self.assertEqual(sorted(p.name for p in xany.iterdir()),
+                         sorted([image_name, image_name[:-4] + ".json", "checklist.txt", "review.json",
+                                 "m.attributes.json", "m.classes.txt"]))
+        self.assertIn(f"[ ] {image_name}  extra     [100, 100, 200, 200] not labeled; model says 防撞桶 0.70",
+                      (xany / "checklist.txt").read_text(encoding="utf-8"))
+        self.assertEqual((self.source() / f"{self.names[1]}.json").read_bytes(), before)   # 转交不改来源
+        self.assertIn("wrote 0 annotations back, 1 unchanged", self.train("review", "apply", f"{self.name}-xany")[1])
+
+    def test_the_viewer_serves_the_items_and_records_decisions(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        server, viewer = review_viewer.make_server(self.repo, self.root, self.name, 0, blind=True, host="127.0.0.1")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            page = urllib.request.urlopen(f"{base}/").read().decode("utf-8")
+            self.assertIn("<canvas", page)
+            self.assertNotIn("http://", page.replace("http://127.0.0.1", ""))   # 不加载外部资源
+            state = json.loads(urllib.request.urlopen(f"{base}/api/review").read())
+            self.assertEqual((state["classes"], state["blind"], len(state["items"]), state["decisions"]),
+                             (CLASSES, True, 6, {}))
+            index = next(i for i, info in enumerate(state["images"]) if info["image"] == f"{self.names[1]}.jpg")
+            self.assertEqual(urllib.request.urlopen(f"{base}/api/image/{index}").read(),
+                             (self.source() / f"{self.names[1]}.jpg").read_bytes())
+            shapes = json.loads(urllib.request.urlopen(f"{base}/api/annotation/{index}").read())["shapes"]
+            self.assertEqual([s["label"] for s in shapes], ["标志牌(圆牌)"])
+
+            def post(body):
+                request = urllib.request.Request(f"{base}/api/decision", data=json.dumps(body).encode(),
+                                                 headers={"Content-Type": "application/json"})
+                return json.loads(urllib.request.urlopen(request).read())
+            item_id = self.item(0, "class")["id"]
+            result = post({"id": item_id, "decision": {"action": "keep", "blind": True, "first": "keep"}})
+            self.assertEqual({k: v for k, v in result["decisions"][item_id].items() if k != "at"},
+                             {"action": "keep", "blind": True, "first": "keep"})
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                post({"id": item_id, "decision": {"action": "delete", "hard": True}})
+            self.assertEqual(caught.exception.code, 400)
+            self.assertIn("leaves none", json.loads(caught.exception.read())["error"])
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(f"{base}/api/image/99")
+            self.assertEqual(caught.exception.code, 404)
+            self.assertEqual(post({"id": item_id, "decision": None})["decisions"], {})
+            self.assertIn("open in another viewer already", self.train_error(
+                lambda: review_viewer.make_server(self.repo, self.root, self.name, 0, host="127.0.0.1")))
+        finally:
+            server.shutdown()
+            server.server_close()
+            viewer.lock_file.close()
+        self.assertIn("is an X-AnyLabeling folder", self.train_error(lambda: self.legacy_viewer()))
+
+    def legacy_viewer(self):
+        self.decide(1, "extra", {"action": "defer"})
+        self.assertEqual(self.train("review", "apply", self.name)[0], 0)
+        review_viewer.make_server(self.repo, self.root, f"{self.name}-xany", 0, host="127.0.0.1")
 
 
 class DetectMismatchTest(unittest.TestCase):
@@ -2333,40 +2506,34 @@ class SecondStagePublishTest(SecondStageTestCase):
         self.assertIn(f"train review apply {name}", out)
         return name, self.root / "reviews" / name
 
-    def test_a_review_holds_only_the_images_to_check_and_applies_edits_back(self):
+    def item_of(self, folder, group):
+        record = json.loads((folder / "review.json").read_text(encoding="utf-8"))
+        return next(item for item in record["items"] if item["image"] == f"{group}.jpg")
+
+    def test_a_review_of_misclassified_crops_writes_the_decisions_back(self):
         name, folder = self.review_of_train_errors()
         [group, *_] = groups_in("train", 2)
-        image_name = f"batch-01__{group}.jpg"
-        self.assertEqual(sorted(p.name for p in folder.iterdir() if p.suffix == ".jpg"),
-                         sorted(f"batch-01__{g}.jpg" for g in [*groups_in("train", 2), *groups_in("val", 1)]))
-        self.assertEqual((folder / image_name).stat().st_ino, (self.source() / f"{group}.jpg").stat().st_ino)
-        copy = folder / f"batch-01__{group}.json"
-        self.assertEqual(json.loads(copy.read_text(encoding="utf-8"))["imagePath"], image_name)
-        self.assertIn(f"[ ] {image_name}  [10, 10, 110, 90] 标志牌(圆牌)  labeled 是, model says 否 (0.90)  train",
-                      (folder / "checklist.txt").read_text(encoding="utf-8"))
-        self.assertIn(f"{name}: 3 images, 0 edited and not applied", self.train("review")[1])
-        self.assertTrue((folder / "m.attributes.json").is_file())   # prepare 生成的文件随复核集带上
-        self.assertTrue((folder / "m.classes.txt").is_file())
-        # 人在复核集中改了一个框的属性（X-AnyLabeling 写临时文件再替换：副本换成新文件）。
-        document = json.loads(copy.read_text(encoding="utf-8"))
-        document["shapes"][0]["attributes"]["遮挡"] = "否"
-        copy.unlink()
-        copy.write_text(json.dumps(document, ensure_ascii=False, indent=2), encoding="utf-8")
-        code, out, _ = self.train("prepare", "occ")
-        self.assertIn(f"warning: review {name} has 1 edited annotations that are not applied", out)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["decisions.json", "review.json"])
+        item = self.item_of(folder, group)
+        self.assertEqual((item["kind"], item["labeled"]["label"], item["labeled"]["value"], item["labeled"]["shape"],
+                          item["predicted"]), ("class", self.PARENT_CLASS, "是", 0, [{"value": "否", "score": 0.9}]))
+        self.assertIn(f"{name}: 3 items, 0 decided, 0 applied", self.train("review")[1])
+        review_items.decide(folder, item["id"], {"action": "accept"}, CLASSES)
+        self.assertIn(f"warning: review {name} has 1 decisions that are not applied", self.train("prepare", "occ")[1])
         code, out, err = self.train("review", "apply", name)
         self.assertEqual(code, 0, err)
-        self.assertIn("wrote 1 annotations back, 2 unchanged", out)
+        self.assertIn(f"review {name}: applied 1 decisions, wrote 1 annotations back; 3 items, 1 decided, 1 applied",
+                      out)
+        self.assertIn("class     label kept 0, label changed 1 (100% of the decided ones were labeling errors)", out)
         written = json.loads((self.source() / f"{group}.json").read_text(encoding="utf-8"))
         self.assertEqual((written["imagePath"], written["shapes"][0]["attributes"]["遮挡"]), (f"{group}.jpg", "否"))
-        self.assertIn("wrote 0 annotations back, 3 unchanged", self.train("review", "apply", name)[1])
+        self.assertIn("applied 0 decisions", self.train("review", "apply", name)[1])
         self.assertNotIn("warning: review", self.train("prepare", "occ")[1])
 
     def test_an_annotation_changed_in_its_source_meanwhile_is_not_overwritten(self):
         name, folder = self.review_of_train_errors()
         [group, *_] = groups_in("train", 2)
-        copy = folder / f"batch-01__{group}.json"
-        copy.write_text(copy.read_text(encoding="utf-8").replace('"是"', '"否"'), encoding="utf-8")
+        review_items.decide(folder, self.item_of(folder, group)["id"], {"action": "accept"}, CLASSES)
         source = self.source() / f"{group}.json"
         source.write_text(source.read_text(encoding="utf-8").replace('"是"', '"未知"'), encoding="utf-8")
         before = source.read_bytes()
@@ -2374,10 +2541,10 @@ class SecondStagePublishTest(SecondStageTestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"conflict: batch-01/{group}.jpg changed in its source since the review was made", out)
         self.assertEqual(source.read_bytes(), before)
-        # 未应用的修改还在：重新建立同名复核集被拒绝，不会丢掉它们。
+        # 未写回的决定还在：重新建立同名复核集被拒绝，不会丢掉它们。
         [run] = [p.name for p in (self.root / "runs/occ").iterdir()]
         code, _, err = self.train("eval", "occ", run, "--errors", "--split", "train", "--split", "val")
-        self.assertIn(f"review {name} has 1 edited annotations that are not applied yet", err)
+        self.assertIn(f"review {name} has 1 decisions that are not applied yet", err)
 
     def test_prelabel_fills_the_attribute_in_a_review_and_apply_writes_it_back(self):
         [group] = groups_in("train", 1)

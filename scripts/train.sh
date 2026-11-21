@@ -51,8 +51,22 @@ fi
 tty=()
 [[ -t 0 && -t 1 ]] && tty=(-it)
 
+# 复核查看器（train review serve，docs/training.md §16.3）：端口只映射到宿主的 127.0.0.1，容器内监听全部地址。
+ports=()
+if [[ "${1:-}" == review && "${2:-}" == serve ]]; then
+  port=8765
+  for ((i = 3; i <= $#; i++)); do
+    case "${!i}" in
+      --port) next=$((i + 1)); port="${!next:-}" ;;
+      --port=*) port="${!i#--port=}" ;;
+    esac
+  done
+  [[ "${port}" =~ ^[0-9]+$ ]] || { echo "--port needs a number" >&2; exit 2; }
+  ports=(-p "127.0.0.1:${port}:${port}" -e DSF_REVIEW_HOST=0.0.0.0)
+fi
+
 # 家目录与 Ultralytics 的设置放在训练根目录：容器用户没有可写的家目录，下载的预训练权重也随之保留。
-exec docker run --rm ${tty[@]+"${tty[@]}"} ${gpu[@]+"${gpu[@]}"} --shm-size 8g \
+exec docker run --rm ${tty[@]+"${tty[@]}"} ${gpu[@]+"${gpu[@]}"} ${ports[@]+"${ports[@]}"} --shm-size 8g \
   --user "$(id -u):$(id -g)" -e HOME="${train_root}/.home" -e YOLO_CONFIG_DIR="${train_root}/.home/ultralytics" \
   -e TRAIN_ROOT="${train_root}" -e TRAIN_DEVICE="${TRAIN_DEVICE:-}" "${mounts[@]}" -w "${workdir}" \
   "${image}" python3 "${ROOT}/framework/training/dsf-train.py" ${args[@]+"${args[@]}"}

@@ -1,5 +1,8 @@
-"""复核集：只含需要核对的图片的目录，在 X-AnyLabeling 中逐张（D 键）核对，改完再应用回来源（docs/training.md §16.4）。
-两种来源：train eval --errors 的不一致（create），与二级模型的预标注（propose，§5.4）。
+"""复核集（docs/training.md §16）。两种格式：
+
+- 按项决定（review_items）：train eval --errors 的不一致（create），在查看器中逐项决定，apply 按决定写回。
+- X-AnyLabeling 目录（本模块）：只含需要核对的图片，在 X-AnyLabeling 中逐张（D 键）核对，改完再应用回来源。
+  用于二级模型的预标注提议（propose，§5.4）与查看器中转交的项（§16.4，名称加 -xany）。
 
 reviews/<名称>/
   <来源>__<图片>          来源图像的硬链接（工具不改图像）
@@ -21,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import labeling, paths, xanylabeling
+from . import labeling, paths, review_items, xanylabeling
 from .runs import describe_error
 from .errors import TrainError
 
@@ -37,20 +40,30 @@ def directory(root: Path, name: str) -> Path:
     return root / REVIEWS / name
 
 
-def create(root: Path, name: str, model: str, run: str, errors: list[dict]) -> Path:
-    """为 errors（runs.errors 的条目，每项一个框）建立复核集；同一张图的多个框合为一项。"""
+def create(root: Path, name: str, model: str, run: str, document: dict, errors: list[dict]) -> tuple[Path, int, int]:
+    """为 errors（runs.errors 的条目，可以来自几个划分）建立按项决定的复核集，返回 (目录, 项数, 跳过数)。
+    document 是其中一个划分的 runs.errors 结果（数据集、任务）。已有同名复核集时，有未写回的决定则拒绝。"""
+    target = directory(root, name)
+    _replaceable(target, name)
+    errors = sorted(errors, key=lambda e: -e["score"])
+    count, skipped = review_items.create(target, model, run, document["dataset"], document["task"],
+                                         document.get("attribute"), errors, root)
+    return target, count, skipped
+
+
+def _deferred(root: Path, name: str, record: dict, items: list[dict]) -> Path:
+    """查看器中转交的项所在的图片汇集为 X-AnyLabeling 复核目录 <名称>-xany（§16.4）。"""
     grouped: dict[tuple[str, str], list[dict]] = {}
-    for entry in errors:
-        grouped.setdefault((entry["source"], entry["image"]), []).append(entry)
-    entries = []
-    for (source, image), boxes in sorted(grouped.items()):
-        entries.append({"source": source, "image": image, "document": None, "proposed": False,
-                        "boxes": [{k: v for k, v in e.items() if k not in ("source", "image", "crop")}
-                                  for e in boxes],
-                        "lines": [describe_error(e) for e in boxes]})
-    header = (f"# review {name}: open this folder in X-AnyLabeling, step through with D, fix the labels you disagree "
-              f"with\n# and save; then run: train review apply {name}")
-    return _write(root, name, model, run, entries, header)
+    for item in items:
+        grouped.setdefault((item["source"], item["image"]), []).append(item)
+    entries = [{"source": source, "image": image, "document": None, "proposed": False,
+                "boxes": [{"id": item["id"], "kind": item["kind"]} for item in found],
+                "lines": [describe_error(item) for item in found]}
+               for (source, image), found in sorted(grouped.items())]
+    xany = f"{name}-xany"
+    header = (f"# review {xany}: boxes deferred from review {name}. Open this folder in X-AnyLabeling, step "
+              f"through with D,\n# fix and save; then run: train review apply {xany}")
+    return _write(root, xany, record["model"], record["run"], entries, header)
 
 
 def propose(root: Path, name: str, model: str, run: str, attribute: str, proposals: list[dict]) -> Path:
@@ -73,16 +86,21 @@ def propose(root: Path, name: str, model: str, run: str, attribute: str, proposa
     return _write(root, name, model, run, entries, header)
 
 
-def _write(root: Path, name: str, model: str, run: str, entries: list[dict], header: str) -> Path:
-    """写出复核集。已有同名复核集时，有未应用的修改则拒绝，否则替换。"""
-    target = directory(root, name)
+def _replaceable(target: Path, name: str) -> None:
+    """已有同名复核集时，有未写回的修改或决定则拒绝，否则删除它。"""
     if (target / RECORD).is_file():
-        pending = [item["file"] for item in _items(target) if _state(target, item) == "edited"]
-        if pending:
-            raise TrainError(f"review {name} has {len(pending)} edited annotations that are not applied yet: "
+        count, noun = _unapplied(target)
+        if count:
+            raise TrainError(f"review {name} has {count} {noun} that are not applied yet: "
                              f"train review apply {name} (or delete {target})")
     if target.exists():
         shutil.rmtree(target)
+
+
+def _write(root: Path, name: str, model: str, run: str, entries: list[dict], header: str) -> Path:
+    """写出 X-AnyLabeling 复核目录。已有同名复核集时，有未应用的修改则拒绝，否则替换。"""
+    target = directory(root, name)
+    _replaceable(target, name)
     target.mkdir(parents=True)
     items, checklist = [], []
     for entry in entries:
@@ -118,13 +136,40 @@ class Applied:
     written: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     unchanged: int = 0
+    lines: list[str] = field(default_factory=list)   # 按项决定的复核集：写回结果的说明
 
 
 def apply(root: Path, name: str) -> Applied:
-    """把改过的副本写回来源（imagePath 恢复为来源中的文件名）。来源标注自复制以来变了的报告为冲突，不写。
-    写回后更新记录：再次 apply 不做任何事。"""
     target = directory(root, name)
     record = _record(target)
+    if review_items.is_items(record):
+        return _apply_items(root, name, target, record)
+    return _apply_copies(root, target, record)
+
+
+def _apply_items(root: Path, name: str, target: Path, record: dict) -> Applied:
+    done = review_items.apply(target, root)
+    result = Applied(written=done.images, conflicts=done.conflicts)
+    _, decisions = review_items.load(target)
+    result.lines.append(f"review {name}: applied {done.items} decisions, wrote {len(done.images)} annotations "
+                        f"back; {review_items.progress(record, decisions)}")
+    if done.deferred:
+        _, decisions = review_items.load(target)
+        everything = [item for item in record["items"]
+                      if (decisions["applied"].get(item["id"]) or {}).get("result") == "deferred"]
+        xany = _deferred(root, name, record, everything)
+        result.lines.append(f"  {len(done.deferred)} deferred boxes are in {xany}: open it in X-AnyLabeling, fix "
+                            f"and save, then: train review apply {xany.name}")
+    for kind, counts in done.stats.items():
+        kept, changed = counts.get("kept", 0), counts.get("changed", 0)
+        result.lines.append(f"  {kind:9} label kept {kept}, label changed {changed} "
+                            f"({changed / (kept + changed):.0%} of the decided ones were labeling errors)")
+    return result
+
+
+def _apply_copies(root: Path, target: Path, record: dict) -> Applied:
+    """把改过的副本写回来源（imagePath 恢复为来源中的文件名）。来源标注自复制以来变了的报告为冲突，不写。
+    写回后更新记录：再次 apply 不做任何事。"""
     result = Applied()
     for item in record["items"]:
         state = _state(target, item)
@@ -145,27 +190,51 @@ def apply(root: Path, name: str) -> Applied:
     if result.written:
         record["applied_at"] = _now()
         paths.write_json(target / RECORD, record)
+    result.lines.append(f"review {target.name}: wrote {len(result.written)} annotations back, "
+                        f"{result.unchanged} unchanged")
+    result.lines += [f"  wrote {item}" for item in result.written]
     return result
 
 
-def pending(root: Path, source_names) -> list[tuple[str, int]]:
-    """涉及这些来源、有未应用修改的复核集：(名称, 改过的副本数)。"""
+def _unapplied(target: Path) -> tuple[int, str]:
+    """复核集中未写回的数量与它的名称（X-AnyLabeling 目录是改过的副本，按项决定的是决定）。"""
+    record = _record(target)
+    if review_items.is_items(record):
+        record, decisions = review_items.load(target)
+        return len(review_items.unapplied(record, decisions)), "decisions"
+    return sum(_state(target, item) == "edited" for item in record["items"]), "edited annotations"
+
+
+def pending(root: Path, source_names) -> list[tuple[str, int, str]]:
+    """涉及这些来源、有未写回的修改或决定的复核集：(名称, 数量, 名称)。"""
     wanted = set(source_names)
     found = []
     for path in sorted((root / REVIEWS).glob(f"*/{RECORD}")) if (root / REVIEWS).is_dir() else []:
-        edited = [item for item in _items(path.parent)
-                  if item["source"] in wanted and _state(path.parent, item) == "edited"]
-        if edited:
-            found.append((path.parent.name, len(edited)))
+        record = _record(path.parent)
+        if review_items.is_items(record):
+            record, decisions = review_items.load(path.parent)
+            count = sum(item["source"] in wanted for item in review_items.unapplied(record, decisions))
+            noun = "decisions"
+        else:
+            count = sum(item["source"] in wanted and _state(path.parent, item) == "edited"
+                        for item in record["items"])
+            noun = "edited annotations"
+        if count:
+            found.append((path.parent.name, count, noun))
     return found
 
 
 def listing(root: Path) -> list[str]:
     lines = []
     for path in sorted((root / REVIEWS).glob(f"*/{RECORD}")) if (root / REVIEWS).is_dir() else []:
-        items = _items(path.parent)
-        edited = sum(_state(path.parent, item) == "edited" for item in items)
         record = _record(path.parent)
+        if review_items.is_items(record):
+            _, decisions = review_items.load(path.parent)
+            lines.append(f"  {path.parent.name}: {review_items.progress(record, decisions)}  "
+                         f"(train review serve {path.parent.name})")
+            continue
+        items = record["items"]
+        edited = sum(_state(path.parent, item) == "edited" for item in items)
         applied = f", last applied {record['applied_at'][:16].replace('T', ' ')}" if record.get("applied_at") else ""
         lines.append(f"  {path.parent.name}: {len(items)} images, {edited} edited and not applied{applied}  "
                      f"({path.parent})")
@@ -176,10 +245,6 @@ def _record(target: Path) -> dict:
     if not (target / RECORD).is_file():
         raise TrainError(f"{target} is not a review (no {RECORD})")
     return json.loads((target / RECORD).read_text(encoding="utf-8"))
-
-
-def _items(target: Path) -> list[dict]:
-    return _record(target)["items"]
 
 
 def _state(target: Path, item: dict) -> str:

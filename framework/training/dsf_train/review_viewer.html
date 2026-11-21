@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review viewer</title>
+<style>
+  :root {
+    --bg: #15171a; --panel: #1e2125; --line: #33373d; --text: #e6e6e6; --muted: #9aa0a6;
+    --labeled: #3ddc84; --predicted: #ffb020; --edit: #4fc3f7; --context: rgba(220, 220, 220, 0.45);
+    --danger: #ff6b6b; --accent: #4fc3f7;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+  #app { display: grid; grid-template-rows: auto 1fr; height: 100%; }
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 8px 12px;
+    background: var(--panel); border-bottom: 1px solid var(--line); }
+  header .title { font-weight: 600; }
+  header .muted { color: var(--muted); }
+  header label { color: var(--muted); display: flex; gap: 4px; align-items: center; }
+  select, button, input { font: inherit; color: var(--text); background: #2a2e33; border: 1px solid var(--line);
+    border-radius: 4px; padding: 3px 6px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.chosen { border-color: var(--accent); background: #24404d; }
+  main { display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
+  #stage { position: relative; min-width: 0; min-height: 0; }
+  #canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+  #banner { position: absolute; left: 12px; top: 10px; padding: 4px 8px; border-radius: 4px;
+    background: rgba(0, 0, 0, 0.6); pointer-events: none; }
+  aside { overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); padding: 10px 12px; }
+  aside h3 { margin: 14px 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; text-transform: uppercase; }
+  #thumb { width: 100%; border: 1px solid var(--line); cursor: pointer; display: block; }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+  .kv { display: grid; grid-template-columns: 70px 1fr; gap: 2px 8px; }
+  .kv div:nth-child(odd) { color: var(--muted); }
+  .kv div { overflow-wrap: anywhere; }
+  .candidate { display: flex; justify-content: space-between; width: 100%; text-align: left; margin: 2px 0; }
+  .swatch { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; }
+  .actions button { flex: 1 1 45%; }
+  kbd { font: 12px ui-monospace, monospace; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px;
+    color: var(--muted); }
+  #edit select { width: 100%; margin: 2px 0 6px; }
+  #edit .attr { color: var(--muted); font-size: 12px; }
+  #decision { padding: 6px 8px; border-radius: 4px; background: #2a2e33; }
+  #toast { position: fixed; right: 16px; bottom: 16px; max-width: 420px; padding: 8px 12px; border-radius: 4px;
+    background: var(--danger); color: #111; display: none; }
+  .help { color: var(--muted); font-size: 12px; }
+  .hidden { display: none !important; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
+    aside { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <span class="title" id="title">review</span>
+    <span class="muted" id="progress"></span>
+    <label>kind <select id="f-kind"></select></label>
+    <label>class <select id="f-class"></select></label>
+    <label>split <select id="f-split"></select></label>
+    <label><input type="checkbox" id="f-undecided"> undecided only</label>
+    <span class="muted" id="position"></span>
+  </header>
+  <main>
+    <div id="stage"><canvas id="canvas"></canvas><div id="banner"></div></div>
+    <aside>
+      <canvas id="thumb" title="click: whole frame (F)"></canvas>
+      <h3>Item</h3>
+      <div class="kv" id="info"></div>
+      <h3>Labeled <span class="swatch" style="background: var(--labeled)"></span></h3>
+      <div id="labeled"></div>
+      <h3 id="candidates-title">Model <span class="swatch" style="background: var(--predicted)"></span></h3>
+      <div id="candidates"></div>
+      <h3>Decision</h3>
+      <div id="decision"></div>
+      <div class="row actions" id="actions">
+        <button data-action="keep">Keep label <kbd>1</kbd></button>
+        <button data-action="accept">Take model <kbd>2</kbd></button>
+        <button data-action="delete">Delete box <kbd>X</kbd></button>
+        <button data-action="edit">Edit <kbd>E</kbd></button>
+        <button data-action="hard">Hard <kbd>H</kbd></button>
+        <button data-action="defer">To X-AnyLabeling <kbd>O</kbd></button>
+        <button data-action="clear">Clear <kbd>U</kbd></button>
+        <button data-action="undo">Undo <kbd>Z</kbd></button>
+      </div>
+      <div id="edit" class="hidden">
+        <h3>Edit <span class="swatch" style="background: var(--edit)"></span></h3>
+        <div class="attr">class</div>
+        <select id="e-label"></select>
+        <div id="e-attributes"></div>
+        <label><input type="checkbox" id="e-difficult"> difficult</label>
+        <div class="row"><button id="e-save">Save <kbd>Enter</kbd></button><button id="e-cancel">Cancel <kbd>Esc</kbd></button></div>
+      </div>
+      <h3>Keys</h3>
+      <div class="help">
+        <kbd>←</kbd> <kbd>→</kbd> previous / next · <kbd>S</kbd> skip · <kbd>F</kbd> whole frame ·
+        wheel zooms · drag a corner, an edge or the inside of a box to edit it.
+        <kbd>3</kbd>… take the model's other candidates. Test-split items hide the model's answer until you decide.
+      </div>
+    </aside>
+  </main>
+</div>
+<div id="toast"></div>
+<script>
+"use strict";
+// 复核查看器（docs/training.md §16.3）。坐标：框都是原图像素 [x1, y1, x2, y2]；view 是画布显示的原图区域。
+const KINDS = {
+  class: "the model says another class",
+  duplicate: "the model also reports other classes on this object",
+  loose: "the model's box overlaps poorly",
+  extra: "the model found an object that is not labeled",
+  missed: "the model found nothing here",
+};
+const $ = (id) => document.getElementById(id);
+const canvas = $("canvas"), ctx = canvas.getContext("2d");
+const thumb = $("thumb"), tctx = thumb.getContext("2d");
+const css = getComputedStyle(document.documentElement);
+const color = (name) => css.getPropertyValue(name).trim();
+
+let data = null;               // /api/review
+let order = [];                // 筛选后的项下标
+let position = 0;
+let view = null;               // {x, y, w, h}
+let fullFrame = false;
+let edit = null;               // {label, box, attributes, difficult}
+let drag = null;               // {mode, start, box}
+const images = new Map(), annotations = new Map();
+const revealed = new Set();    // 盲审中已显示预测的项
+const firstDecision = new Map(); // 盲审：显示预测之前的决定
+const undo = [];
+
+function item() { return data.items[order[position]]; }
+function imageIndex(it) { return data.images.findIndex((i) => i.source === it.source && i.image === it.image); }
+function decisionOf(it) { return data.decisions[it.id] || null; }
+function hidden(it) {
+  return data.blind && it.split === "test" && !revealed.has(it.id) && !decisionOf(it) && !data.applied[it.id];
+}
+function toast(message) {
+  const el = $("toast"); el.textContent = message; el.style.display = "block";
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (el.style.display = "none"), 5000);
+}
+
+async function load() {
+  const response = await fetch("/api/review");
+  data = await response.json();
+  document.title = `Review ${data.name}`;
+  $("title").textContent = `${data.name}`;
+  const options = (el, values) => {
+    el.innerHTML = "";
+    for (const value of ["(all)", ...values]) el.add(new Option(value, value));
+    el.onchange = () => { refilter(); show(); };
+  };
+  options($("f-kind"), Object.keys(KINDS).filter((k) => data.items.some((i) => i.kind === k)));
+  options($("f-class"), [...new Set(data.items.map(labelOf))].sort());
+  options($("f-split"), [...new Set(data.items.map((i) => i.split))]);
+  $("f-undecided").onchange = () => { refilter(); show(); };
+  for (const name of data.classes) $("e-label").add(new Option(name, name));
+  refilter();
+  position = Math.max(0, order.findIndex((i) => !decisionOf(data.items[i])));
+  show();
+}
+
+function labelOf(it) { return it.labeled ? it.labeled.label : it.predicted[0].label; }
+
+function refilter() {
+  const kind = $("f-kind").value, label = $("f-class").value, split = $("f-split").value;
+  const undecided = $("f-undecided").checked;
+  const current = order.length ? order[position] : null;
+  order = data.items.map((_, i) => i).filter((i) => {
+    const it = data.items[i];
+    return (kind === "(all)" || it.kind === kind) && (label === "(all)" || labelOf(it) === label)
+      && (split === "(all)" || it.split === split) && (!undecided || !decisionOf(it) || i === current);
+  });
+  position = Math.max(0, order.indexOf(current));
+}
+
+function image(index) {
+  if (!images.has(index)) {
+    const img = new Image();
+    img.onload = () => draw();
+    img.src = `/api/image/${index}`;
+    images.set(index, img);
+  }
+  return images.get(index);
+}
+
+async function annotation(index) {
+  if (!annotations.has(index)) {
+    annotations.set(index, { shapes: [] });
+    const response = await fetch(`/api/annotation/${index}`);
+    annotations.set(index, await response.json());
+    draw();
+  }
+  return annotations.get(index);
+}
+
+function show() {
+  edit = null; drag = null; fullFrame = false;
+  if (!order.length) { view = null; panel(); draw(); return; }
+  const it = item(), index = imageIndex(it);
+  image(index); annotation(index);
+  // 下一项的图片提前载入
+  if (position + 1 < order.length) image(imageIndex(data.items[order[position + 1]]));
+  view = null;
+  panel();
+  draw();
+}
+
+function boxesOf(it) {
+  const boxes = [];
+  if (it.labeled) boxes.push(it.labeled.box);
+  for (const p of it.predicted) if (p.box) boxes.push(p.box);
+  return boxes;
+}
+
+function region(it, info) {
+  const W = info.width, H = info.height;
+  const rect = canvas.getBoundingClientRect();
+  const aspect = rect.width / Math.max(rect.height, 1);
+  if (fullFrame) return fit({ x: 0, y: 0, w: W, h: H }, aspect, W, H);
+  const boxes = boxesOf(it);
+  if (edit) boxes.push(edit.box);
+  const x1 = Math.min(...boxes.map((b) => b[0])), y1 = Math.min(...boxes.map((b) => b[1]));
+  const x2 = Math.max(...boxes.map((b) => b[2])), y2 = Math.max(...boxes.map((b) => b[3]));
+  const size = Math.max(256, 3 * Math.max(x2 - x1, y2 - y1));
+  return fit({ x: (x1 + x2 - size) / 2, y: (y1 + y2 - size) / 2, w: size, h: size }, aspect, W, H);
+}
+
+function fit(r, aspect, W, H) {
+  // 扩到画布的宽高比，再平移到图像内（区域大于图像时居中）
+  let { x, y, w, h } = r;
+  if (w / h < aspect) { const nw = h * aspect; x -= (nw - w) / 2; w = nw; }
+  else { const nh = w / aspect; y -= (nh - h) / 2; h = nh; }
+  x = w >= W ? (W - w) / 2 : Math.min(Math.max(x, 0), W - w);
+  y = h >= H ? (H - h) / 2 : Math.min(Math.max(y, 0), H - h);
+  return { x, y, w, h };
+}
+
+function transform() {
+  const rect = canvas.getBoundingClientRect();
+  const scale = Math.min(rect.width / view.w, rect.height / view.h);
+  return { scale, ox: (rect.width - view.w * scale) / 2, oy: (rect.height - view.h * scale) / 2 };
+}
+function toCanvas(x, y) { const t = transform(); return [t.ox + (x - view.x) * t.scale, t.oy + (y - view.y) * t.scale]; }
+function toImage(cx, cy) { const t = transform(); return [view.x + (cx - t.ox) / t.scale, view.y + (cy - t.oy) / t.scale]; }
+
+function draw() {
+  const rect = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(rect.width * ratio); canvas.height = Math.round(rect.height * ratio);
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.fillStyle = color("--bg"); ctx.fillRect(0, 0, rect.width, rect.height);
+  if (!order.length) { banner("nothing matches the filters"); drawThumb(); return; }
+  const it = item(), index = imageIndex(it), info = data.images[index], img = image(index);
+  if (!view) view = region(it, info);
+  if (img.complete && img.naturalWidth) {
+    const [dx, dy] = toCanvas(0, 0), [dx2, dy2] = toCanvas(info.width, info.height);
+    ctx.imageSmoothingEnabled = transform().scale < 2;
+    ctx.drawImage(img, dx, dy, dx2 - dx, dy2 - dy);
+  }
+  // 其他已标注的框：淡色，避免把旁边已有的框当作漏标
+  const shapes = (annotations.get(index) || { shapes: [] }).shapes;
+  for (const shape of shapes) {
+    if (it.labeled && same(shape.box, it.labeled.box) && shape.label === it.labeled.label) continue;
+    box(shape.box, color("--context"), [], 1, shape.label);
+  }
+  const decision = decisionOf(it), hide = hidden(it);
+  if (!hide || it.kind === "extra") {
+    it.predicted.forEach((p, i) => {
+      if (!p.box) return;
+      const text = hide ? "?" : `${i + 2} ${p.label} ${p.score.toFixed(2)}`;
+      box(p.box, color("--predicted"), [6, 4], i === 0 ? 2 : 1.5, text, true, i);  // 候选的标签逐行排在框下
+    });
+  }
+  if (it.labeled) {
+    const value = it.labeled.value !== undefined ? ` ${data.attribute}=${it.labeled.value}` : "";
+    box(it.labeled.box, color("--labeled"), [], 2, `${it.labeled.label}${value}`);
+  }
+  const shown = edit || (decision && decision.action === "edit" ? decision.shape : null);
+  if (shown) {
+    box(shown.box, color("--edit"), [], 2, shown.label);
+    if (edit) handles(edit.box);
+  }
+  banner(statusText(it));
+  drawThumb();
+}
+
+function same(a, b) { return a.every((v, i) => Math.abs(v - b[i]) < 0.6); }
+
+function box(b, stroke, dash, width, text, below, row = 0) {
+  const [x1, y1] = toCanvas(b[0], b[1]), [x2, y2] = toCanvas(b[2], b[3]);
+  ctx.save();
+  ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.setLineDash(dash);
+  ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+  if (text) {
+    ctx.setLineDash([]);
+    ctx.font = "13px system-ui, sans-serif";
+    const w = ctx.measureText(text).width + 8, ty = below ? y2 + 2 + row * 17 : y1 - 18;
+    ctx.fillStyle = "rgba(0, 0, 0, 0.65)"; ctx.fillRect(x1, ty, w, 16);
+    ctx.fillStyle = stroke; ctx.fillText(text, x1 + 4, ty + 12);
+  }
+  ctx.restore();
+}
+
+function handles(b) {
+  ctx.save(); ctx.fillStyle = color("--edit");
+  for (const [x, y] of handlePoints(b)) { const [cx, cy] = toCanvas(x, y); ctx.fillRect(cx - 4, cy - 4, 8, 8); }
+  ctx.restore();
+}
+
+function handlePoints(b) {
+  const mx = (b[0] + b[2]) / 2, my = (b[1] + b[3]) / 2;
+  return [[b[0], b[1]], [mx, b[1]], [b[2], b[1]], [b[2], my], [b[2], b[3]], [mx, b[3]], [b[0], b[3]], [b[0], my]];
+}
+
+function banner(text) { $("banner").textContent = text; $("banner").style.display = text ? "block" : "none"; }
+
+function statusText(it) {
+  if (data.applied[it.id]) return `applied (${data.applied[it.id].result})`;
+  const d = decisionOf(it);
+  if (edit) return "editing: drag the box, pick the class, then Enter";
+  if (hidden(it)) return "blind: decide before the model's answer is shown";
+  return d ? `decided: ${describe(it, d)}` : "";
+}
+
+function describe(it, d) {
+  if (d.action === "accept") {
+    const c = it.predicted[d.candidate];
+    return `take model (${c.label || `${data.attribute}=${c.value}`})`;
+  }
+  if (d.action === "edit") return `edit → ${d.shape.label}`;
+  const names = { keep: "keep label", delete: "delete box", defer: "to X-AnyLabeling" };
+  return names[d.action] + (d.hard ? " · hard" : "");
+}
+
+function drawThumb() {
+  const width = thumb.clientWidth || 300;
+  if (!order.length) { thumb.height = 0; return; }
+  const it = item(), index = imageIndex(it), info = data.images[index], img = image(index);
+  const height = Math.round(width * info.height / info.width), ratio = window.devicePixelRatio || 1;
+  thumb.width = width * ratio; thumb.height = height * ratio; thumb.style.height = `${height}px`;
+  tctx.setTransform(ratio * width / info.width, 0, 0, ratio * width / info.width, 0, 0);
+  if (img.complete && img.naturalWidth) tctx.drawImage(img, 0, 0, info.width, info.height);
+  tctx.lineWidth = info.width / width * 1.5;
+  if (view) { tctx.strokeStyle = color("--edit"); tctx.strokeRect(view.x, view.y, view.w, view.h); }
+  for (const b of boxesOf(it)) { tctx.strokeStyle = color("--predicted"); tctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]); }
+}
+
+function panel() {
+  const total = data.items.length, decided = data.items.filter(decisionOf).length;
+  $("progress").textContent = `${decided} / ${total} decided · ${Object.keys(data.applied).length} applied`;
+  $("position").textContent = order.length ? `${position + 1} of ${order.length}` : "";
+  if (!order.length) { $("info").innerHTML = ""; $("labeled").textContent = ""; $("candidates").innerHTML = ""; return; }
+  const it = item(), hide = hidden(it);
+  const rows = [["kind", `${it.kind}: ${KINDS[it.kind] || ""}`], ["split", it.split],
+    ["score", it.score.toFixed(3)], ["image", `${it.source}/${it.image}`]];
+  $("info").innerHTML = "";
+  for (const [k, v] of rows) { const a = document.createElement("div"), b = document.createElement("div");
+    a.textContent = k; b.textContent = v; $("info").append(a, b); }
+  if (it.labeled) {
+    const value = it.labeled.value !== undefined ? ` · ${data.attribute}=${it.labeled.value}` : "";
+    $("labeled").textContent = `${it.labeled.label}${value}  [${it.labeled.box.map((v) => v.toFixed(0)).join(", ")}]`;
+  } else $("labeled").textContent = "(no box)";
+  const list = $("candidates"); list.innerHTML = "";
+  if (hide) list.textContent = it.kind === "extra" ? "(hidden: the dashed box is where the model saw something)" : "(hidden until you decide)";
+  else if (!it.predicted.length) list.textContent = it.candidate != null ? `nothing; best ${it.labeled.label} candidate ${it.candidate.toFixed(2)}` : "nothing at all";
+  else it.predicted.forEach((p, i) => {
+    const b = document.createElement("button"); b.className = "candidate";
+    const name = p.label || `${data.attribute}=${p.value}`;
+    b.innerHTML = `<span><kbd>${i + 2}</kbd> </span>`;
+    b.firstChild.append(name); b.append(p.score.toFixed(2));
+    b.onclick = () => decide({ action: "accept", candidate: i });
+    list.append(b);
+  });
+  const d = decisionOf(it);
+  $("decision").textContent = data.applied[it.id] ? `applied (${data.applied[it.id].result})` : d ? describe(it, d) : "undecided";
+  for (const b of document.querySelectorAll("#actions button")) {
+    const a = b.dataset.action;
+    b.classList.toggle("chosen", Boolean(d && (d.action === a || (a === "hard" && d.hard))));
+    b.disabled = !!data.applied[it.id] && a !== "undo"
+      || (a === "accept" && (hide || !it.predicted.length)) || (a === "delete" && !it.labeled);
+  }
+  editPanel();
+}
+
+function editPanel() {
+  $("edit").classList.toggle("hidden", !edit);
+  if (!edit) return;
+  $("e-label").value = edit.label;
+  $("e-difficult").checked = edit.difficult;
+  const holder = $("e-attributes"); holder.innerHTML = "";
+  const known = (data.attributes[item().source] || {})[edit.label] || {};
+  const names = [...new Set([...Object.keys(known), ...Object.keys(edit.attributes)])];
+  for (const name of names) {
+    const label = document.createElement("div"); label.className = "attr"; label.textContent = name;
+    const select = document.createElement("select");
+    const values = [...new Set(["", ...(known[name] || []), edit.attributes[name] || ""])];
+    for (const value of values) select.add(new Option(value || "(empty)", value));
+    select.value = edit.attributes[name] || "";
+    select.onchange = () => { if (select.value) edit.attributes[name] = select.value; else delete edit.attributes[name]; };
+    holder.append(label, select);
+  }
+}
+
+function startEdit() {
+  const it = item();
+  if (data.applied[it.id]) return false;
+  const d = decisionOf(it);
+  if (d && d.action === "edit") edit = structuredClone(d.shape);
+  else if (it.labeled) edit = { label: it.labeled.label, box: [...it.labeled.box],
+    attributes: { ...(it.labeled.attributes || {}) }, difficult: !!it.labeled.difficult };
+  else if (it.predicted.length) edit = { label: hidden(it) ? data.classes[0] : it.predicted[0].label,
+    box: [...it.predicted[0].box], attributes: {}, difficult: false };
+  else return false;
+  panel(); draw();
+  return true;
+}
+
+async function decide(decision) {
+  const it = item();
+  if (data.applied[it.id]) return toast("this item is applied already");
+  const blindNow = hidden(it);
+  if (decision && data.blind && it.split === "test") {
+    if (blindNow) firstDecision.set(it.id, decision.action);
+    if (firstDecision.has(it.id)) { decision.blind = true; decision.first = firstDecision.get(it.id); }
+  }
+  const previous = decisionOf(it);
+  const response = await fetch("/api/decision", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: it.id, decision }) });
+  const result = await response.json();
+  if (!response.ok) return toast(result.error || "the decision was not saved");
+  undo.push({ id: it.id, previous });
+  data.decisions = result.decisions; data.applied = result.applied;
+  edit = null;
+  if (blindNow && decision) { revealed.add(it.id); panel(); draw(); return; }  // 显示预测，可以改
+  next();
+}
+
+async function revert() {
+  const last = undo.pop();
+  if (!last) return toast("nothing to undo");
+  const response = await fetch("/api/decision", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: last.id, decision: last.previous }) });
+  const result = await response.json();
+  if (!response.ok) return toast(result.error || "undo failed");
+  data.decisions = result.decisions; data.applied = result.applied;
+  const index = data.items.findIndex((i) => i.id === last.id);
+  if (!order.includes(index)) { $("f-kind").value = $("f-class").value = $("f-split").value = "(all)"; refilter(); }
+  position = order.indexOf(index); show();
+}
+
+function next() {
+  if (position + 1 < order.length) position += 1;
+  else toast("that was the last item in this list");
+  if ($("f-undecided").checked) refilter();
+  show();
+}
+
+function act(action) {
+  const it = item();
+  if (!it) return;
+  if (action === "keep") decide({ action: "keep" });
+  else if (action === "accept") { if (!hidden(it)) decide({ action: "accept", candidate: 0 }); }
+  else if (action === "delete") { if (it.labeled) decide({ action: "delete" }); }
+  else if (action === "edit") startEdit();
+  else if (action === "hard") {
+    if (edit) { edit.difficult = !edit.difficult; editPanel(); }
+    else if (it.labeled) decide({ action: "keep", hard: true });
+  }
+  else if (action === "defer") decide({ action: "defer" });
+  else if (action === "clear") decide(null);
+  else if (action === "undo") revert();
+}
+
+function saveEdit() {
+  if (!edit) return;
+  decide({ action: "edit", shape: { label: $("e-label").value, box: edit.box.map((v) => Math.round(v * 100) / 100),
+    attributes: edit.attributes, difficult: $("e-difficult").checked } });
+}
+
+// 鼠标：拖动角点、边或框内部编辑；不在编辑时从标注框（多检时从模型的框）开始
+function hit(b, cx, cy) {
+  const points = handlePoints(b);
+  for (let i = 0; i < points.length; i++) {
+    const [px, py] = toCanvas(...points[i]);
+    if (Math.abs(px - cx) <= 7 && Math.abs(py - cy) <= 7) return `h${i}`;
+  }
+  const [x1, y1] = toCanvas(b[0], b[1]), [x2, y2] = toCanvas(b[2], b[3]);
+  return cx > x1 && cx < x2 && cy > y1 && cy < y2 ? "move" : null;
+}
+
+canvas.addEventListener("mousedown", (event) => {
+  if (!order.length) return;
+  const it = item();
+  const cx = event.offsetX, cy = event.offsetY;
+  let target = edit ? edit.box : it.labeled ? it.labeled.box : it.predicted[0] && it.predicted[0].box;
+  if (!target || data.applied[it.id]) return;
+  const mode = hit(target, cx, cy);
+  if (!mode) return;
+  if (!edit && !startEdit()) return;
+  drag = { mode, start: toImage(cx, cy), box: [...edit.box] };
+});
+
+window.addEventListener("mousemove", (event) => {
+  if (!drag) return;
+  const rect = canvas.getBoundingClientRect();
+  const [x, y] = toImage(event.clientX - rect.left, event.clientY - rect.top);
+  const dx = x - drag.start[0], dy = y - drag.start[1], b = [...drag.box];
+  const info = data.images[imageIndex(item())];
+  if (drag.mode === "move") { b[0] += dx; b[2] += dx; b[1] += dy; b[3] += dy; }
+  else {
+    const i = Number(drag.mode.slice(1));
+    if ([0, 6, 7].includes(i)) b[0] += dx;
+    if ([2, 3, 4].includes(i)) b[2] += dx;
+    if ([0, 1, 2].includes(i)) b[1] += dy;
+    if ([4, 5, 6].includes(i)) b[3] += dy;
+  }
+  const clamp = (v, max) => Math.min(Math.max(v, 0), max);
+  edit.box = [clamp(Math.min(b[0], b[2]), info.width), clamp(Math.min(b[1], b[3]), info.height),
+    clamp(Math.max(b[0], b[2]), info.width), clamp(Math.max(b[1], b[3]), info.height)];
+  draw();
+});
+
+window.addEventListener("mouseup", () => { drag = null; });
+
+canvas.addEventListener("wheel", (event) => {
+  if (!view) return;
+  event.preventDefault();
+  const [x, y] = toImage(event.offsetX, event.offsetY), factor = event.deltaY > 0 ? 1.2 : 1 / 1.2;
+  view = { x: x - (x - view.x) * factor, y: y - (y - view.y) * factor, w: view.w * factor, h: view.h * factor };
+  draw();
+}, { passive: false });
+
+thumb.addEventListener("click", () => { fullFrame = !fullFrame; view = null; draw(); });
+for (const b of document.querySelectorAll("#actions button")) b.onclick = () => act(b.dataset.action);
+$("e-save").onclick = saveEdit;
+$("e-cancel").onclick = () => { edit = null; panel(); draw(); };
+$("e-label").onchange = () => { edit.label = $("e-label").value; editPanel(); draw(); };
+$("e-difficult").onchange = () => { edit.difficult = $("e-difficult").checked; };
+
+window.addEventListener("keydown", (event) => {
+  if (!data || event.target.tagName === "SELECT" && !["Enter", "Escape"].includes(event.key)) return;
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const key = event.key.toLowerCase();
+  if (key === "arrowright") { if (position + 1 < order.length) { position += 1; show(); } }
+  else if (key === "arrowleft") { if (position > 0) { position -= 1; show(); } }
+  else if (key === "s") next();
+  else if (key === "f") { fullFrame = !fullFrame; view = null; draw(); }
+  else if (key === "enter") saveEdit();
+  else if (key === "escape") { edit = null; panel(); draw(); }
+  else if (key === "1") act("keep");
+  else if (/^[2-9]$/.test(key)) {
+    const i = Number(key) - 2, it = item();
+    if (it && !hidden(it) && i < it.predicted.length) decide({ action: "accept", candidate: i });
+  }
+  else if (key === "x") act("delete");
+  else if (key === "e") act("edit");
+  else if (key === "h") act("hard");
+  else if (key === "o") act("defer");
+  else if (key === "u") act("clear");
+  else if (key === "z") act("undo");
+  else return;
+  event.preventDefault();
+});
+
+window.addEventListener("resize", () => { view = null; draw(); });
+load().catch((error) => toast(`could not load the review: ${error}`));
+</script>
+</body>
+</html>

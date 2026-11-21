@@ -9,7 +9,7 @@ from pathlib import Path
 
 from dsf_deploy.errors import DeployError
 
-from . import dataset, labeling, paths, prelabel, publish, review, runs, sources, spec, update
+from . import dataset, labeling, paths, prelabel, publish, review, review_viewer, runs, sources, spec, update
 from .errors import TrainError
 
 
@@ -45,9 +45,8 @@ def _prepare(repo: Path, root: Path, model: dict) -> str:
     """train prepare，以及 train run 训练之前：返回数据集标识。"""
     # 先于读取标注：prepare 因标注问题失败时，改正它们所需的属性文件已经是最新的。
     _print(labeling.refresh(repo, root, model["data"]["sources"]))
-    for name, count in review.pending(root, model["data"]["sources"]):
-        print(f"  warning: review {name} has {count} edited annotations that are not applied: "
-              f"train review apply {name}")
+    for name, count, noun in review.pending(root, model["data"]["sources"]):
+        print(f"  warning: review {name} has {count} {noun} that are not applied: train review apply {name}")
     result = dataset.prepare(repo, root, model)
     print("\n".join(dataset.report(result, model)))
     for source in model["data"]["sources"]:
@@ -141,9 +140,13 @@ def main(argv: list[str] | None = None) -> int:
                                               "labels (default 0.25)")
     p.add_argument("--device", help="inference device, e.g. 1 or cpu (defaults to TRAIN_DEVICE, then the run's device)")
 
-    p = commands.add_parser("review", help="list reviews, or apply the labels fixed in one back to its sources")
-    p.add_argument("action", nargs="?", choices=("apply",))
+    p = commands.add_parser("review", help="list reviews, open one in the viewer, or apply it back to its sources")
+    p.add_argument("action", nargs="?", choices=("apply", "serve"))
     p.add_argument("name", nargs="?")
+    p.add_argument("--port", type=int, default=review_viewer.PORT,
+                   help=f"serve: port of the viewer on 127.0.0.1 (default {review_viewer.PORT})")
+    p.add_argument("--no-blind", action="store_true",
+                   help="serve: show the model's answer on test-split items right away")
 
     p = commands.add_parser("publish", help="gate, export and verify a run, then write it to models/<id>/")
     p.add_argument("model")
@@ -292,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
             model = spec.load(repo, args.model)
             if args.errors:
                 splits = list(dict.fromkeys(args.split or ["test"]))
-                found = []
+                found, document = [], None
                 for split_name in splits:
                     document = runs.errors(root, model, args.run, args.dataset, split_name, args.device,
                                            0.25 if args.conf is None else args.conf)
@@ -302,9 +305,13 @@ def main(argv: list[str] | None = None) -> int:
                     found += document["errors"]
                 if found:
                     name = f"{model['id']}-{args.run}-{'-'.join(splits)}"
-                    target = review.create(root, name, model["id"], args.run, found)
-                    print(f"review {name}: {target}\n  open it in X-AnyLabeling and step through with D (the boxes to "
-                          f"check are in {review.CHECKLIST}); fix and save, then: train review apply {name}")
+                    target, count, skipped = review.create(root, name, model["id"], args.run, document, found)
+                    print(f"review {name}: {count} boxes in {target}")
+                    if skipped:
+                        print(f"  skipped {skipped} boxes whose annotation changed since the dataset was prepared "
+                              "(prepare and evaluate again to review them)")
+                    print(f"  open it in the viewer: train review serve {name}\n  then write the decisions back: "
+                          f"train review apply {name}")
             else:
                 if args.split or args.conf is not None:
                     raise TrainError("--split and --conf go with --errors")
@@ -312,15 +319,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "review":
             if args.action is None:
                 if args.name:
-                    raise TrainError("usage: train review [apply <name>]")
+                    raise TrainError("usage: train review [apply|serve <name>]")
                 print("\n".join(review.listing(root)))
+            elif not args.name:
+                raise TrainError(f"name the review to {args.action} (train review lists them)")
+            elif args.action == "serve":
+                review_viewer.serve(repo, root, args.name, args.port, blind=not args.no_blind)
             else:
-                if not args.name:
-                    raise TrainError("name the review to apply (train review lists them)")
                 result = review.apply(root, args.name)
-                print(f"review {args.name}: wrote {len(result.written)} annotations back, {result.unchanged} unchanged")
-                for item in result.written:
-                    print(f"  wrote {item}")
+                print("\n".join(result.lines))
                 for item in result.conflicts:
                     print(f"  conflict: {item} changed in its source since the review was made; not written "
                           "(fix it in the source directly)")

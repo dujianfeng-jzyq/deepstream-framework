@@ -330,7 +330,7 @@ def errors(root: Path, spec: dict, run: str, dataset_id: str | None = None, spli
     weights = run_dir / TRAIN / backend.BEST
     if task.NAME == "classify":
         found, counted = _classify_errors(root, spec, backend, weights, options, directory, manifest, split_name)
-        document = {"crops": counted}
+        document = {"crops": counted, "attribute": spec["data"]["from_parent"]["attribute"]}
     else:
         found, counted = _detect_errors(root, spec, backend, weights, options, manifest, split_name, conf)
         document = {"images": counted, "conf": conf}
