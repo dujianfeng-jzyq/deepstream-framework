@@ -14,6 +14,7 @@ X-AnyLabeling 同一时间只载入一个属性文件，文件中没有的属性
   data.ignore_classes；只计入 data.sources 中有这个来源的二级模型。
 - 标注中已有的、父模型类别框上的属性全部保留（还没有模型使用的属性也是标注的一部分）。
 - 同一来源中同名的属性是同一个属性，取值取它在各类别上的并集（类别名也是这样跨模型共用的）。
+- 模型的每个类别都有一项，没有属性的类别是空项：X-AnyLabeling 4.0.6 要求属性文件列出全部类别。
 
 格式（X-AnyLabeling 的 shape-level 属性文件）：{类别: {属性: [取值…]}, "__widget_types__": {类别: {属性: 控件}}}。
 """
@@ -135,10 +136,10 @@ def generate(repo: Path, root: Path, source: str) -> Result:
         classes = models[model_id]["classes"]
         document, widgets = {}, {}
         for label in classes:  # 按模型类别的顺序
+            # 没有属性的类别也写一个空项：X-AnyLabeling 4.0.6 要求属性文件列出全部类别，缺项的类别在工具中出错。
             names = sorted(declared[model_id].get(label, set()) | carried.get(label, set()))
-            if names:
-                document[label] = {a: vocabulary[a] for a in names}
-                widgets[label] = {a: "radiobutton" if len(vocabulary[a]) <= MAX_RADIO else "combobox" for a in names}
+            document[label] = {a: vocabulary[a] for a in names}
+            widgets[label] = {a: "radiobutton" if len(vocabulary[a]) <= MAX_RADIO else "combobox" for a in names}
         document[WIDGETS] = widgets
         mine = {a: m for a, m in defined_by.items() if any(models[c]["cascade"]["parent"] == model_id for c in m)}
         unexpected = {(a, v): counts[(a, v)] for a in mine for v in observed[a] if v not in allowed[a]}
@@ -165,7 +166,7 @@ def refresh(repo: Path, root: Path, source_names) -> list[str]:
         if not result.pairs:
             lines.append(f"  note: no model uses source {source} yet: train update <model> source add {source}")
         for pair in result.pairs:
-            labels = [label for label in pair.document if label != WIDGETS]
+            labels = [label for label, names in pair.document.items() if label != WIDGETS and names]
             lines.append(f"  labeling {source} for {pair.model}: {pair.classes_path} and {pair.attributes_path.name} "
                          f"({len(labels)} classes with attributes)")
             hint = True

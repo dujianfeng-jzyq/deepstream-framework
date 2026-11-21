@@ -2005,7 +2005,10 @@ class SourceUpdateTest(SecondStageTestCase):
                    if a != b]
         self.assertEqual(changed, [('  sources: ["batch-01"]', "  sources: [batch-01, new]")])
         self.assertEqual(read_lines(self.source("new") / "m.classes.txt"), CLASSES)
-        self.assertNotIn(self.PARENT_CLASS, json.loads((self.source("new") / "m.attributes.json").read_text()))
+        # 没有属性的类别也有空项（X-AnyLabeling 4.0.6 要求列出全部类别）
+        document = json.loads((self.source("new") / "m.attributes.json").read_text(encoding="utf-8"))
+        self.assertEqual({k: v for k, v in document.items() if k != "__widget_types__"}, {c: {} for c in CLASSES})
+        self.assertEqual(document["__widget_types__"], {c: {} for c in CLASSES})
 
         code, out, err = self.train("update", "occ", "source", "add", "new")
         self.assertEqual(code, 0, err)
