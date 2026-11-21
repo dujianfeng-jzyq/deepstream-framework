@@ -66,7 +66,9 @@ if [[ "${1:-}" == review && "${2:-}" == serve ]]; then
 fi
 
 # 家目录与 Ultralytics 的设置放在训练根目录：容器用户没有可写的家目录，下载的预训练权重也随之保留。
-exec docker run --rm ${tty[@]+"${tty[@]}"} ${gpu[@]+"${gpu[@]}"} ${ports[@]+"${ports[@]}"} --shm-size 8g \
+# --init：Python 作为 PID 1 时没有处理器的信号被忽略，docker 转发的 SIGTERM（关闭终端、结束后台任务）
+# 就停不下训练或查看器；由 init 进程转发，Python 按默认行为退出。
+exec docker run --rm --init ${tty[@]+"${tty[@]}"} ${gpu[@]+"${gpu[@]}"} ${ports[@]+"${ports[@]}"} --shm-size 8g \
   --user "$(id -u):$(id -g)" -e HOME="${train_root}/.home" -e YOLO_CONFIG_DIR="${train_root}/.home/ultralytics" \
   -e TRAIN_ROOT="${train_root}" -e TRAIN_DEVICE="${TRAIN_DEVICE:-}" "${mounts[@]}" -w "${workdir}" \
   "${image}" python3 "${ROOT}/framework/training/dsf-train.py" ${args[@]+"${args[@]}"}
