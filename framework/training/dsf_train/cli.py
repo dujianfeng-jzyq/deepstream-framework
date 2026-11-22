@@ -1,4 +1,4 @@
-"""命令行入口：init / import / accept / prelabel / prepare / run / eval / review / publish / update。由 framework/training/dsf-train.py 调用，
+"""命令行入口：init / import / regroup / accept / prelabel / prepare / run / eval / review / publish / update。由 framework/training/dsf-train.py 调用，
 通常经 scripts/train.sh 在训练镜像中运行。"""
 
 from __future__ import annotations
@@ -9,7 +9,8 @@ from pathlib import Path
 
 from dsf_deploy.errors import DeployError
 
-from . import dataset, labeling, paths, prelabel, publish, review, review_viewer, runs, sources, spec, update
+from . import (dataset, labeling, paths, prelabel, publish, review, review_viewer, runs, sources, spec, split, update,
+               xanylabeling)
 from .errors import TrainError
 
 
@@ -67,6 +68,35 @@ def _related_sources(repo: Path, model_id: str) -> list[str]:
     return [source for m in sorted(related) for source in models[m]["data"]["sources"]]
 
 
+def _split_moves(repo: Path, root: Path, source: str, changes: dict[str, tuple[str, str]]) -> list[str]:
+    """train regroup：使用这个来源的每个模型中，有多少图像（其中已勾选的）换了划分。"""
+    if not changes:
+        return []
+    directory = paths.source_dir(root, source)
+    checked = {name for name in changes
+               if xanylabeling.annotation_path(directory / name).is_file()
+               and xanylabeling.read(xanylabeling.annotation_path(directory / name)).checked}
+    models, _ = labeling._specs(repo)
+    lines = []
+    for model_id, model in sorted(models.items()):
+        if source not in model["data"]["sources"]:
+            continue
+        params = model["data"]["split"]
+        moves: dict[tuple[str, str], list[int]] = {}
+        for name, (old, new) in changes.items():
+            before = split.assign(old, params["seed"], params["val"], params["test"])
+            after = split.assign(new, params["seed"], params["val"], params["test"])
+            if before != after:
+                counts = moves.setdefault((before, after), [0, 0])
+                counts[0] += 1
+                counts[1] += name in checked
+        if not moves:
+            lines.append(f"  {model_id}: no image changes split")
+        for (before, after), (count, among) in sorted(moves.items()):
+            lines.append(f"  {model_id}: {count} images move from {before} to {after} ({among} checked)")
+    return lines
+
+
 def _evaluate(root: Path, model: dict, run: str, dataset_id: str | None = None, device: str | None = None) -> None:
     print("\n".join(runs.report(runs.evaluate(root, model, run, dataset_id, device))))
     print(f"  details: {paths.run_dir(root, model['id'], run) / runs.EVAL}")
@@ -99,6 +129,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-frames", type=int, default=0, help="at most this many frames per video (0: no limit)")
     p.add_argument("--group-by", choices=sources.GROUP_BY, default="directory",
                    help="capture group of images: their directory, or the file name without a trailing _<number>")
+
+    p = commands.add_parser("regroup", help="set the capture groups of images from a map, e.g. to keep repeated "
+                            "captures of the same place in one split")
+    p.add_argument("source")
+    p.add_argument("--map", required=True, type=Path, help="a JSON object {image name: group}")
+    p.add_argument("--dry-run", action="store_true", help="report the changes and split moves without writing")
 
     p = commands.add_parser("accept", help="mark annotations as checked in bulk (e.g. labels made before checking)")
     p.add_argument("source")
@@ -212,6 +248,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {key}: {count}")
             print(f"source {args.source}: {importer.directory} ({len(importer.record['images'])} images)")
             _print(labeling.refresh(repo, root, [args.source]))
+        elif args.command == "regroup":
+            map_path = args.map.expanduser().resolve()
+            changes = sources.regroup(root, args.source, map_path, args.dry_run)
+            print(f"{'would change' if args.dry_run else 'changed'} the capture group of {len(changes)} images of "
+                  f"{args.source}")
+            _print(_split_moves(repo, root, args.source, changes))
         elif args.command == "accept":
             count, failed = sources.accept(root, args.source, args.images, args.all, args.reason)
             print(f"marked {count} annotations of {args.source} as checked")

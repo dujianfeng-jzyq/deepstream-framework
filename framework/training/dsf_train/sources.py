@@ -3,7 +3,8 @@
 sources/<来源>/source.json 记录每张图：
   sha256   导入时的内容摘要（跨来源去重；prepare 用它发现导入后被替换的图像）
   origin   原始文件；视频帧另有 time_ms
-  group    采集组，决定划分：video:<视频摘要>、prefix:<文件名前缀>、dir:<来源>/<子目录>
+  group    采集组，决定划分：video:<视频摘要>、prefix:<文件名前缀>、dir:<来源>/<子目录>，train regroup 改写后为
+           map:<组名>，导入时的组保留在 import_group
   width/height
 以及 classes：来源为哪些类别标注过（§15.1）。导入不涉及模型，新来源的 classes 为空；train update <模型>
 source add 把模型的类别记入，之后只由 train update 改写。给 X-AnyLabeling 的类别与属性文件按检测模型生成
@@ -12,6 +13,7 @@ source add 把模型的类别记入，之后只由 train update 改写。给 X-A
   files          被撤销的图片；revoked 在全部撤销完成后才为 true（中断后重新执行 train update 按名单继续）
   skipped        不撤销的理由（--skip-source），files 为空
   accepted       用 train accept --reason 跳过复核的记录
+regroups：train regroup 的记录，每项 at/map/sha256/images（时间、映射文件及其摘要、改变的图像数）。
 """
 
 from __future__ import annotations
@@ -236,6 +238,49 @@ class Importer:
                 kept += 1
         self.report["video frames imported"] += kept
         self.report["videos"] += 1
+
+
+MAP_GROUP = "map:"
+
+
+def regroup(root: Path, source: str, map_path: Path, dry_run: bool = False) -> dict[str, tuple[str, str]]:
+    """按映射文件改写图像的采集组（docs/training.md §5.1）。返回 图像名 → (原组, 新组)，只含真正改变的图像。
+
+    导入时的组只知道视频、目录或文件名前缀；同一地点的多次采集（例如同一路线跑了两圈）只有导入之后
+    对齐才知道，它们必须进入同一个划分，否则同一个实物一边训练一边测试。映射文件是 JSON 对象
+    {图像名: 组名}，组名记为 map:<组名>；没有列出的图像不变。第一次改写时原组保留在 import_group。
+    改组会改变已有样本的划分，这是显式的一步：source.json 的 regroups 记录每次改写。"""
+    directory = paths.source_dir(root, source)
+    record = read_record(directory)
+    try:
+        mapping = json.loads(map_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise TrainError(f"--map {map_path}: {error}") from error
+    if not isinstance(mapping, dict):
+        raise TrainError(f"--map {map_path}: expected a JSON object {{image name: group}}")
+    unknown = [name for name in mapping if name not in record["images"]]
+    if unknown:
+        raise TrainError(f"--map {map_path}: {len(unknown)} names are not images of source {source}: "
+                         f"{', '.join(sorted(unknown)[:5])}{' …' if len(unknown) > 5 else ''}")
+    invalid = [name for name, group in mapping.items()
+               if not isinstance(group, str) or not group.strip() or group != group.strip()]
+    if invalid:
+        raise TrainError(f"--map {map_path}: the group of {', '.join(sorted(invalid)[:5])} must be a non-empty name "
+                         "without surrounding spaces")
+    changes = {}
+    for name in sorted(mapping):
+        info, group = record["images"][name], MAP_GROUP + mapping[name]
+        if info["group"] != group:
+            changes[name] = (info["group"], group)
+    if changes and not dry_run:
+        for name, (old, new) in changes.items():
+            info = record["images"][name]
+            info.setdefault("import_group", old)
+            info["group"] = new
+        record.setdefault("regroups", []).append({"at": _now(), "map": str(map_path), "sha256": paths.sha256(map_path),
+                                                  "images": len(changes)})
+        paths.write_json(directory / paths.SOURCE_RECORD, record)
+    return changes
 
 
 def accept(root: Path, source: str, files: list[str], everything: bool = False,

@@ -279,6 +279,71 @@ class AcceptTest(TrainingTestCase):
         self.assertEqual(json.loads((self.source() / "f_1.json").read_text(encoding="utf-8"))["checked"], "failed")
 
 
+class RegroupTest(TrainingTestCase):
+    def setUp(self):
+        super().setUp()
+        image(self.raw / "lap1/f_0.jpg", "red")
+        image(self.raw / "lap1/f_1.jpg", "blue")
+        image(self.raw / "lap2/f_2.jpg", "green")
+        annotation(self.raw / "lap1/f_0.json", LABELED, checked=True)
+        self.import_(self.raw)
+        self.map = self.tmp / "groups.json"
+
+    def write_map(self, mapping):
+        self.map.write_text(json.dumps(mapping), encoding="utf-8")
+
+    def groups(self):
+        return {n: i["group"] for n, i in sources.read_record(self.source())["images"].items()}
+
+    def test_listed_images_get_the_mapped_group_and_keep_the_imported_one(self):
+        self.write_map({"f_0.jpg": "seg01", "f_2.jpg": "seg01"})
+        code, out, err = self.train("regroup", "batch-01", "--map", str(self.map), "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertIn("would change the capture group of 2 images of batch-01", out)
+        self.assertEqual(self.groups()["f_0.jpg"], "dir:batch-01/lap1")   # --dry-run 不写
+        code, out, err = self.train("regroup", "batch-01", "--map", str(self.map))
+        self.assertEqual(code, 0, err)
+        self.assertIn("changed the capture group of 2 images of batch-01", out)
+        self.assertRegex(out, r"  m: (no image changes split|\d+ images move from \w+ to \w+ \(\d checked\))")
+        record = sources.read_record(self.source())
+        self.assertEqual(self.groups(), {"f_0.jpg": "map:seg01", "f_1.jpg": "dir:batch-01/lap1",
+                                         "f_2.jpg": "map:seg01"})
+        self.assertEqual(record["images"]["f_2.jpg"]["import_group"], "dir:batch-01/lap2")
+        self.assertNotIn("import_group", record["images"]["f_1.jpg"])
+        self.assertEqual(record["regroups"][0]["images"], 2)
+        self.assertEqual(record["regroups"][0]["sha256"], paths.sha256(self.map))
+        # 再次改写：import_group 仍是导入时的组；没有变化的图像不计入
+        self.write_map({"f_0.jpg": "seg01", "f_2.jpg": "seg02"})
+        self.assertEqual(sources.regroup(self.root, "batch-01", self.map),
+                         {"f_2.jpg": ("map:seg01", "map:seg02")})
+        record = sources.read_record(self.source())
+        self.assertEqual(record["images"]["f_2.jpg"]["import_group"], "dir:batch-01/lap2")
+        self.assertEqual(len(record["regroups"]), 2)
+
+    def test_split_moves_are_reported_per_model(self):
+        # 找一个使 f_0（已勾选）换划分的组名，确认报告计入已勾选的图像
+        params = self.spec()["data"]["split"]
+        before = split.assign("dir:batch-01/lap1", params["seed"], params["val"], params["test"])
+        target = next(f"seg{i}" for i in range(1000)
+                      if split.assign(f"map:seg{i}", params["seed"], params["val"], params["test"]) != before)
+        after = split.assign(f"map:{target}", params["seed"], params["val"], params["test"])
+        self.write_map({"f_0.jpg": target})
+        code, out, err = self.train("regroup", "batch-01", "--map", str(self.map))
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"  m: 1 images move from {before} to {after} (1 checked)", out)
+
+    def test_bad_maps_are_rejected_without_writing(self):
+        for mapping, message in (({"nope.jpg": "seg01"}, "1 names are not images of source batch-01: nope.jpg"),
+                                 ({"f_0.jpg": " seg01"}, "must be a non-empty name without surrounding spaces"),
+                                 ({"f_0.jpg": 3}, "must be a non-empty name"),
+                                 (["f_0.jpg"], r"expected a JSON object")):
+            self.write_map(mapping)
+            with self.assertRaisesRegex(TrainError, message):
+                sources.regroup(self.root, "batch-01", self.map)
+        self.assertNotIn("regroups", sources.read_record(self.source()))
+        self.assertEqual(self.groups()["f_0.jpg"], "dir:batch-01/lap1")
+
+
 class SplitTest(unittest.TestCase):
     def test_assignment_depends_only_on_the_group(self):
         groups = [f"video:{i:04d}" for i in range(4000)]
