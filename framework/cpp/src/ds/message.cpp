@@ -59,6 +59,7 @@ nlohmann::json DetectionMessage(const FrameRecord& frame) {
       nlohmann::json classes = nlohmann::json::array();
       for (const Classification& c : object.classes) {
         classes.push_back({{"component_id", c.component_id},
+                           {"attribute_id", c.attribute_id},
                            {"class_id", c.class_id},
                            {"label", c.label},
                            {"confidence", Confidence(c.confidence)}});

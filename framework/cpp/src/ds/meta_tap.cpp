@@ -249,6 +249,7 @@ void ReadClassifiers(const NvDsObjectMeta& object, ObjectRecord& record) {
       Classification result;
       result.component_id = classifier->unique_component_id;
       result.class_id = static_cast<int>(info->result_class_id);
+      result.attribute_id = static_cast<int>(info->label_id);
       result.label = info->pResult_label != nullptr ? info->pResult_label : info->result_label;
       result.confidence = info->result_prob;
       record.classes.push_back(std::move(result));

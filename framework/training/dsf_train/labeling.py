@@ -10,10 +10,11 @@ X-AnyLabeling 同一时间只载入一个属性文件，文件中没有的属性
 哪些模型有文件：data.sources 中有这个来源的检测模型，以及 data.sources 中有它的二级模型的父模型。文件由工具
 生成、不手写，也没有单独的命令：train update、import、prelabel 与 prepare 顺带重新生成（输入经过工具的地方），
 不会因为忘了刷新而过时；不再有模型使用的文件随之删除。属性文件的内容：
-- 二级模型声明的属性（data.from_parent.attribute）在它的 cascade.classes 上，取值是 classes 加
-  data.ignore_classes；只计入 data.sources 中有这个来源的二级模型。
+- 二级模型声明的属性（data.from_parent.attribute，多头模型的每个头）在它的 cascade.classes 上，取值是这个属性的
+  classes 加忽略值；只计入 data.sources 中有这个来源的二级模型。
 - 标注中已有的、父模型类别框上的属性全部保留（还没有模型使用的属性也是标注的一部分）。
-- 同一来源中同名的属性是同一个属性，取值取它在各类别上的并集（类别名也是这样跨模型共用的）。
+- 属性按（类别, 属性）区分：不同类别上的同名属性（例如两种资产上都有的“破损”）各有各的取值。同一类别上的
+  同名属性是同一个属性：在它上面声明这个属性的模型必须给出相同的取值，取值再并上这个类别的框上出现过的。
 - 模型的每个类别都有一项，没有属性的类别是空项：X-AnyLabeling 4.0.6 要求属性文件列出全部类别。
 
 格式（X-AnyLabeling 的 shape-level 属性文件）：{类别: {属性: [取值…]}, "__widget_types__": {类别: {属性: 控件}}}。
@@ -92,27 +93,32 @@ def generate(repo: Path, root: Path, source: str) -> Result:
     models, skipped = _specs(repo)
     result = Result(source, skipped=skipped)
 
-    # 同一来源中同名属性是同一个属性：声明它的二级模型（不论父模型）必须给出相同的取值。
-    allowed: dict[str, list[str]] = {}               # 属性 → 模型声明的取值（有序）
+    # 同一来源中同一类别上的同名属性是同一个属性：在这个类别上声明它的二级模型（不论父模型）必须给出相同的取值。
+    from .tasks import classify
+    allowed: dict[tuple[str, str], list[str]] = {}     # (类别, 属性) → 模型声明的取值（有序）
+    owners_of: dict[tuple[str, str], list[str]] = defaultdict(list)
     defined_by: dict[str, list[str]] = defaultdict(list)
     declared: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))  # 父模型 → 类别 → 属性
     for model_id, spec in sorted(models.items()):
         if not spec.get("cascade") or source not in spec["data"]["sources"]:
             continue
-        attribute = spec["data"]["from_parent"]["attribute"]
-        values = [*spec["classes"], *(spec["data"].get("ignore_classes") or [])]
-        if attribute in allowed and set(allowed[attribute]) != set(values):
-            raise TrainError(f"models {', '.join(defined_by[attribute])} and {model_id} give different values for "
-                             f"attribute {attribute} ({allowed[attribute]} vs {values}): one attribute has one set "
-                             "of values in a source")
-        allowed.setdefault(attribute, values)
-        defined_by[attribute].append(model_id)
-        for label in spec["cascade"]["classes"]:
-            declared[spec["cascade"]["parent"]][label].add(attribute)
+        for head in classify.heads(spec):
+            attribute = head["attribute"]
+            values = [*head["classes"], *head["ignore_classes"]]
+            for label in spec["cascade"]["classes"]:
+                key = (label, attribute)
+                if key in allowed and set(allowed[key]) != set(values):
+                    raise TrainError(f"models {', '.join(owners_of[key])} and {model_id} give different values for "
+                                     f"attribute {attribute} on {label} ({allowed[key]} vs {values}): one attribute "
+                                     "of a class has one set of values in a source")
+                allowed.setdefault(key, values)
+                owners_of[key].append(model_id)
+                declared[spec["cascade"]["parent"]][label].add(attribute)
+            defined_by[attribute].append(model_id)
 
-    observed: dict[str, list[str]] = defaultdict(list)   # 属性 → 标注中出现的取值（按首次出现）
+    observed: dict[tuple[str, str], list[str]] = defaultdict(list)  # (类别, 属性) → 标注中出现的取值（按首次出现）
     carried: dict[str, set[str]] = defaultdict(set)      # 类别 → 标注中它的框上出现的属性
-    counts: dict[tuple[str, str], int] = defaultdict(int)
+    counts: dict[tuple[str, str, str], int] = defaultdict(int)       # (类别, 属性, 取值) → 框数
     for name in sorted(record["images"]):
         path = xanylabeling.annotation_path(directory / name)
         if not path.is_file():
@@ -123,13 +129,13 @@ def generate(repo: Path, root: Path, source: str) -> Result:
                 if value == "":
                     continue
                 carried[shape.label].add(attribute)
-                if value not in observed[attribute]:
-                    observed[attribute].append(value)
-                counts[(attribute, value)] += 1
+                if value not in observed[(shape.label, attribute)]:
+                    observed[(shape.label, attribute)].append(value)
+                counts[(shape.label, attribute, value)] += 1
     vocabulary = {}
-    for attribute in sorted({*allowed, *observed}):
-        known = allowed.get(attribute, [])
-        vocabulary[attribute] = known + sorted(v for v in observed[attribute] if v not in known)
+    for key in sorted({*allowed, *observed}):
+        known = allowed.get(key, [])
+        vocabulary[key] = known + sorted(v for v in observed[key] if v not in known)
 
     wanted = owners(models, source)
     for model_id in wanted:
@@ -138,11 +144,19 @@ def generate(repo: Path, root: Path, source: str) -> Result:
         for label in classes:  # 按模型类别的顺序
             # 没有属性的类别也写一个空项：X-AnyLabeling 4.0.6 要求属性文件列出全部类别，缺项的类别在工具中出错。
             names = sorted(declared[model_id].get(label, set()) | carried.get(label, set()))
-            document[label] = {a: vocabulary[a] for a in names}
-            widgets[label] = {a: "radiobutton" if len(vocabulary[a]) <= MAX_RADIO else "combobox" for a in names}
+            document[label] = {a: vocabulary[(label, a)] for a in names}
+            widgets[label] = {a: "radiobutton" if len(vocabulary[(label, a)]) <= MAX_RADIO else "combobox"
+                              for a in names}
         document[WIDGETS] = widgets
         mine = {a: m for a, m in defined_by.items() if any(models[c]["cascade"]["parent"] == model_id for c in m)}
-        unexpected = {(a, v): counts[(a, v)] for a in mine for v in observed[a] if v not in allowed[a]}
+        unexpected: dict[tuple[str, str], int] = defaultdict(int)
+        for (label, attribute), values in allowed.items():
+            if attribute not in mine or label not in classes:
+                continue
+            for value in observed[(label, attribute)]:
+                if value not in values:
+                    unexpected[(attribute, value)] += counts[(label, attribute, value)]
+        unexpected = dict(unexpected)
         classes_path = directory / f"{model_id}{CLASSES_SUFFIX}"
         classes_path.write_text("".join(f"{c}\n" for c in classes), encoding="utf-8")
         attributes_path = directory / f"{model_id}{ATTRIBUTES_SUFFIX}"

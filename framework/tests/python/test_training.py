@@ -2018,6 +2018,12 @@ class SecondStageTestCase(TrainingTestCase):
     def child(self):
         return spec.load(self.repo, "occ")
 
+    def edit_child_of(self, model, old, new):
+        path = spec.path(self.repo, model)
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new), encoding="utf-8")
+
     def edit_child(self, old, new):
         path = spec.path(self.repo, "occ")
         text = path.read_text(encoding="utf-8")
@@ -2117,8 +2123,8 @@ class SecondStageValuesTest(SecondStageTestCase):
     def test_rename_rewrites_the_values(self):
         code, out, err = self.train("update", "occ", "rename", "是", "遮挡了")
         self.assertEqual(code, 0, err)
-        self.assertIn("2 boxes with 遮挡=是 rewritten", out)
-        self.assertEqual(self.values(), ["遮挡了", "否", "遮挡了"])   # 同一来源中同名属性含义相同
+        self.assertIn("1 boxes with 遮挡=是 rewritten", out)
+        self.assertEqual(self.values(), ["遮挡了", "否", "是"])   # 只改触发类别的框：其他类别上的同名属性不相干
         self.assertEqual(self.child()["classes"], ["否", "遮挡了"])
         self.assertTrue(xanylabeling.read(self.source() / "a.json").checked)
         document = json.loads((self.source() / "m.attributes.json").read_text(encoding="utf-8"))
@@ -2145,7 +2151,7 @@ class SecondStageValuesTest(SecondStageTestCase):
         self.assertEqual(self.train("update", "occ", "add", "全部")[0], 0)
         code, out, err = self.train("update", "occ", "retire", "是", "--into", "全部")
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.values(), ["全部", "否", "全部"])
+        self.assertEqual(self.values(), ["全部", "否", "是"])
         self.assertEqual(self.child()["classes"], ["否", "全部"])
 
     def test_another_model_reading_the_same_attribute_is_refused(self):
@@ -2153,8 +2159,13 @@ class SecondStageValuesTest(SecondStageTestCase):
         spec.path(self.repo, "occ2").write_text(spec.path(self.repo, "occ").read_text(encoding="utf-8").replace(
             "id: occ", "id: occ2"), encoding="utf-8")
         code, _, err = self.train("update", "occ", "rename", "是", "遮挡了")
-        self.assertIn("occ2 also read attribute 遮挡 in the sources of occ", err)
+        self.assertIn("occ2 also read attribute 遮挡 on the same parent classes in the sources of occ", err)
         self.assertEqual(self.values(), ["是", "否", "是"])
+        # 另一个父类别上的同名属性是另一个属性：不冲突。
+        self.edit_child_of("occ2", f"    - {self.PARENT_CLASS}\n", "    - 龙门架A\n")
+        code, _, err = self.train("update", "occ", "rename", "是", "遮挡了")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.values(), ["遮挡了", "否", "是"])
 
 
 class SecondStagePrepareTest(SecondStageTestCase):
@@ -2268,6 +2279,7 @@ class LabelingFilesTest(SecondStageTestCase):
             (self.PARENT_CLASS, [10, 10, 110, 90], {"遮挡": "是", "破损": "否"}),
             ("防撞桶", [200, 50, 260, 130], {"破损": "是", "数量": "一个"}),
             ("龙门架A", [300, 50, 360, 130], {"遮挡": "也许"}),
+            (self.PARENT_CLASS, [400, 50, 460, 130], {"遮挡": "也许"}),
         ], checked=False)  # 未检查的标注中的属性同样保留：它们也会在工具中被编辑
         self.import_(self.raw)
 
@@ -2282,10 +2294,11 @@ class LabelingFilesTest(SecondStageTestCase):
         self.assertEqual(sorted(p.name for p in labeling.files(self.source())), ["m.attributes.json", "m.classes.txt"])
         self.assertEqual(read_lines(self.source() / "m.classes.txt"), CLASSES)
         document = self.attributes()
-        # 二级模型声明的属性在触发类别上，取值为 classes + ignore_classes；同名属性的取值是各类别上的并集。
-        self.assertEqual(document[self.PARENT_CLASS], {"破损": ["否", "是"], "遮挡": ["否", "是", "未知", "也许"]})
-        self.assertEqual(document["防撞桶"], {"数量": ["一个"], "破损": ["否", "是"]})
-        self.assertEqual(document["龙门架A"], {"遮挡": ["否", "是", "未知", "也许"]})
+        # 二级模型声明的属性在触发类别上，取值为 classes + ignore_classes，再并上这个类别的框上出现过的；
+        # 属性按（类别, 属性）区分：其他类别上的同名属性（龙门架A 的遮挡、防撞桶的破损）各有各的取值。
+        self.assertEqual(document[self.PARENT_CLASS], {"破损": ["否"], "遮挡": ["否", "是", "未知", "也许"]})
+        self.assertEqual(document["防撞桶"], {"数量": ["一个"], "破损": ["是"]})
+        self.assertEqual(document["龙门架A"], {"遮挡": ["也许"]})
         self.assertEqual(list(document)[:3], [self.PARENT_CLASS, "龙门架A", "防撞桶"])   # 模型类别的顺序
         self.assertEqual(document["__widget_types__"]["防撞桶"], {"数量": "radiobutton", "破损": "radiobutton"})
         self.assertIn(f"labeling batch-01 for m: {self.source() / 'm.classes.txt'} and m.attributes.json", out)
@@ -2308,7 +2321,7 @@ class LabelingFilesTest(SecondStageTestCase):
         code, out, err = self.train("update", "m", "rename", self.PARENT_CLASS, "圆牌")
         self.assertEqual(code, 0, err)
         self.assertEqual(read_lines(self.source() / "m.classes.txt")[0], "圆牌")
-        self.assertEqual(self.attributes()["圆牌"], {"破损": ["否", "是"], "遮挡": ["否", "是", "未知", "也许"]})
+        self.assertEqual(self.attributes()["圆牌"], {"破损": ["否"], "遮挡": ["否", "是", "未知", "也许"]})
         # 二级模型的规格暂时不成立时：import 照常完成，文件暂不计入它并说明原因。
         self.edit_child("  - 圆牌\n", "  - 不存在\n")
         image(self.raw / "more2/c.jpg", "green", size=(640, 480))
@@ -2316,7 +2329,7 @@ class LabelingFilesTest(SecondStageTestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("note: occ is left out of the labeling files of batch-01 until its model.yaml is valid again",
                       out)
-        self.assertEqual(self.attributes()["圆牌"], {"破损": ["否", "是"], "遮挡": ["也许", "是"]})  # 只剩标注中已有的
+        self.assertEqual(self.attributes()["圆牌"], {"破损": ["否"], "遮挡": ["也许", "是"]})  # 只剩标注中已有的
 
     def test_many_values_use_a_combobox(self):
         boxes(self.source() / "a.json", [("防撞桶", [1, 1, 50, 50], {"编号": str(n)}) for n in range(7)])
@@ -2519,8 +2532,8 @@ class SecondStagePublishTest(SecondStageTestCase):
         [run] = [p.name for p in (self.root / "runs/occ").iterdir()]
         [dataset_id] = [p.name for p in (self.root / "runs/occ" / run / "eval").iterdir()]
         metrics = json.loads((self.root / "runs/occ" / run / "eval" / dataset_id / "metrics.json").read_text())
-        # 假后端总是以 0.9 预测“否”：0.9 及以下的阈值都给出类别，0.95 一个也不给。
-        self.assertEqual([row["labeled"] for row in metrics["thresholds"]], [1.0] * 9 + [0.0])
+        # 假后端总是以 0.9 预测“否”：低于 0.9 的阈值都给出类别；与 nvinfer 相同，等于阈值时不给（0.9 与 0.95）。
+        self.assertEqual([row["labeled"] for row in metrics["thresholds"]], [1.0] * 8 + [0.0] * 2)
         [train_call] = [c for c in self.backend.calls if c[0] == "train"]
         self.assertEqual(train_call[2]["imgsz"], 128)
         [evaluate_call] = [c for c in self.backend.calls if c[0] == "evaluate"]

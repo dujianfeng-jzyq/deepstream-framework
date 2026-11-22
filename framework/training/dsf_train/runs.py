@@ -68,7 +68,8 @@ def start(repo: Path, root: Path, spec: dict, dataset_id: str | None, overrides:
         raise TrainError(f"{run_dir} already exists; start the run again") from None
     (run_dir / SPEC_COPY).write_text(spec_text, encoding="utf-8")
     record = {
-        "schema": SCHEMA, "model": spec["id"], "run": run, "task": task.NAME, "classes": spec["classes"],
+        "schema": SCHEMA, "model": spec["id"], "run": run, "task": task.NAME, "classes": models.contract_classes(spec),
+        **({"heads": models.heads(spec)} if "heads" in spec else {}),
         "spec_sha256": hashlib.sha256(spec_text.encode("utf-8")).hexdigest(),
         "dataset": dataset_id, "source_revision": naming.source_revision(repo),
         "backend": {"name": backend.NAME, **backend.version()},
@@ -80,7 +81,12 @@ def start(repo: Path, root: Path, spec: dict, dataset_id: str | None, overrides:
     # 训练可能持续数小时：先告诉人 run 在哪里、中断后怎样继续。
     print(f"run {run}: {run_dir}\n  if it stops early, continue with: train run {spec['id']} --resume {run}",
           flush=True)
-    if class_weights:
+    if class_weights and "heads" in spec:
+        for head, weights_ in zip(spec["heads"], class_weights):
+            if weights_:
+                print(f"  class weights of {head['attribute']}: " + ", ".join(
+                    f"{name} {weight:.3g}" for name, weight in zip(head["classes"], weights_)), flush=True)
+    elif class_weights:
         print("  class weights: " + ", ".join(f"{name} {weight:.3g}" for name, weight in
                                               zip(spec["classes"], class_weights)), flush=True)
     _train(root, run_dir, record, backend, directory, weights, resume=False)
@@ -126,17 +132,27 @@ def _train(root: Path, run_dir: Path, record: dict, backend, directory: Path, we
     paths.write_json(run_dir / RECORD, record)
 
 
-def _class_weights(spec: dict, task, manifest: dict) -> list[float] | None:
-    """train.class_weights → 按类别号排列的损失权重；没有设置时 None（不加权）。mapping 中没有的类别权重为 1。"""
-    value = spec["train"].get("class_weights")
+def _class_weights(spec: dict, task, manifest: dict) -> list | None:
+    """train.class_weights → 按类别号排列的损失权重；没有设置时 None（不加权）。mapping 中没有的类别权重为 1。
+    多头模型按头给出（heads[].class_weights，每个头一个列表或 None；都没有设置时 None）。"""
+    counts = task.statistics([s for s in manifest["samples"] if s["split"] == "train"], spec)
+    if "heads" in spec:
+        from .tasks import classify
+        found = [_weights(head["class_weights"], head["classes"], counts, head["attribute"])
+                 for head in classify.heads(spec)]
+        return found if any(found) else None
+    return _weights(spec["train"].get("class_weights"), spec["classes"], counts)
+
+
+def _weights(value, classes: list[str], counts, attribute: str | None = None) -> list[float] | None:
     if value is None:
         return None
     if value != specs.BALANCED:
-        return [float(value.get(name, 1.0)) for name in spec["classes"]]
-    counts = task.statistics([s for s in manifest["samples"] if s["split"] == "train"], spec)
-    present = [name for name in spec["classes"] if counts[name]]
-    total = sum(counts[name] for name in present)
-    return [total / (len(present) * counts[name]) if counts[name] else 1.0 for name in spec["classes"]]
+        return [float(value.get(name, 1.0)) for name in classes]
+    keys = [name if attribute is None else f"{attribute}={name}" for name in classes]
+    present = [key for key in keys if counts[key]]
+    total = sum(counts[key] for key in present)
+    return [total / (len(present) * counts[key]) if counts[key] else 1.0 for key in keys]
 
 
 def _start_weights(root: Path, spec: dict) -> tuple[Path, str]:
@@ -185,7 +201,7 @@ def evaluate(root: Path, spec: dict, run: str, dataset_id: str | None = None, de
     run_dir, record = load(root, spec["id"], run)
     if record["status"] != "completed":
         raise TrainError(f"run {run} is {record['status']}; only completed runs can be evaluated")
-    if record["classes"] != spec["classes"]:
+    if record["classes"] != models.contract_classes(spec):
         raise TrainError(f"run {run} was trained with other classes than {spec['id']}/model.yaml has now")
     dataset_id, directory, manifest = dataset.locate(root, spec, dataset_id)
     test = [sample for sample in manifest["samples"] if sample["split"] == "test"]
@@ -203,7 +219,7 @@ def evaluate(root: Path, spec: dict, run: str, dataset_id: str | None = None, de
     slices = _slices(root, spec, task, backend, run_dir, manifest, test, record, device, output)
     instances = task.statistics(test, spec)
     classes = []
-    for index, name in enumerate(spec["classes"]):
+    for index, name in enumerate(models.contract_classes(spec)):
         found = result["classes"].get(index)
         classes.append({"name": name, "instances": instances[name],
                         **{metric: (found or {}).get(metric) for metric in task.METRICS}})
@@ -243,19 +259,23 @@ def _slices(root: Path, spec: dict, task, backend, run_dir: Path, manifest: dict
         result[source] = {"images": len(samples), "metrics": evaluated["metrics"],
                           "classes": [{"name": name, "instances": instances[name],
                                        **{m: (evaluated["classes"].get(index) or {}).get(m) for m in task.METRICS}}
-                                      for index, name in enumerate(spec["classes"]) if instances[name]]}
+                                      for index, name in enumerate(models.contract_classes(spec))
+                                      if instances[name]]}
     return {"source": result}
 
 
 def _thresholds(root: Path, spec: dict, task, backend, run_dir: Path, directory: Path, record: dict,
                 device: str | None) -> list[dict] | None:
-    """任务有部署时的置信度阈值（分类的 classifier-threshold）时，在测试划分上逐个裁剪推理并扫描阈值。"""
+    """任务有部署时的置信度阈值（分类的 classifier-threshold）时，在测试划分上逐个裁剪推理并扫描阈值。
+    多头模型每个头一份（{属性: 扫描}）。"""
     if not hasattr(task, "thresholds"):
         return None
     found = backend.crops(directory / paths.VIEW / backend.NAME, "test")
     predictions = backend.predict(task.NAME, run_dir / TRAIN / backend.BEST, [path for path, _ in found],
                                   inference_options(record["options"], device), 0.0, root / paths.PRETRAINED,
                                   agnostic=False)
+    if "heads" in spec:
+        return task.head_thresholds(task.head_outcomes(found, list(predictions)), spec)
     outcomes = [(actual, prediction["probs"]) for (_, actual), [prediction] in zip(found, predictions)]
     return task.thresholds(outcomes, spec["classes"])
 
@@ -322,13 +342,16 @@ def errors(root: Path, spec: dict, run: str, dataset_id: str | None = None, spli
     run_dir, record = load(root, spec["id"], run)
     if record["status"] != "completed":
         raise TrainError(f"run {run} is {record['status']}; only completed runs can be evaluated")
-    if record["classes"] != spec["classes"]:
+    if record["classes"] != models.contract_classes(spec):
         raise TrainError(f"run {run} was trained with other classes than {spec['id']}/model.yaml has now")
     dataset_id, directory, manifest = dataset.locate(root, spec, dataset_id)
     backend = backends.get(record["backend"]["name"], task.NAME)
     options = inference_options(record["options"], device)
     weights = run_dir / TRAIN / backend.BEST
-    if task.NAME == "classify":
+    if task.NAME == "classify" and "heads" in spec:
+        found, counted = _head_errors(root, spec, backend, weights, options, directory, manifest, split_name)
+        document = {"crops": counted, "attribute": None}
+    elif task.NAME == "classify":
         found, counted = _classify_errors(root, spec, backend, weights, options, directory, manifest, split_name)
         document = {"crops": counted, "attribute": spec["data"]["from_parent"]["attribute"]}
     else:
@@ -363,6 +386,32 @@ def _classify_errors(root, spec, backend, weights, options, directory, manifest,
                       "labeled": {"label": item.get("parent"), "box": item["box"], "value": classes[actual]},
                       "predicted": [{"value": classes[prediction["class"]], "score": score}],
                       "crop": str(path)})
+    return wrong, len(found)
+
+
+def _head_errors(root, spec, backend, weights, options, directory, manifest, split_name):
+    """多头：每个裁剪上每个有取值的头，最高类别与标注不同为一项（带 attribute，复核写回这个属性）。"""
+    from .tasks import classify
+    found = backend.crops(directory / paths.VIEW / backend.NAME, split_name)
+    samples = {Path(sample["source"] + "__" + sample["image"]).stem: sample for sample in manifest["samples"]}
+    heads = classify.heads(spec)
+    wrong = []
+    predictions = backend.predict("classify", weights, [path for path, _ in found], options, 0.0,
+                                  root / paths.PRETRAINED, agnostic=False)
+    for (path, values), [prediction] in zip(found, predictions):
+        stem, _, number = path.stem.rpartition("__")
+        sample = samples[stem]
+        item = sample["objects"][int(number)]
+        for head, actual, output in zip(heads, values, prediction["heads"]):
+            if actual is None or output["class"] == actual:
+                continue
+            score = round(output["score"], 4)
+            wrong.append({"source": sample["source"], "image": sample["image"], "split": split_name, "kind": "class",
+                          "score": score, "attribute": head["attribute"],
+                          "labeled": {"label": item.get("parent"), "box": item["box"],
+                                      "value": head["classes"][actual]},
+                          "predicted": [{"value": head["classes"][output["class"]], "score": score}],
+                          "crop": str(path)})
     return wrong, len(found)
 
 
@@ -409,13 +458,15 @@ def _ignored_boxes(image: Path, ignore: set[str]) -> list[list[float]]:
 def describe_error(entry: dict, attribute: str | None = None) -> str:
     """一项错误（或预标注提议，attribute 是它的属性名）的一行说明（报告与复核清单共用），不含来源与图片。"""
     labeled, predicted = entry["labeled"], entry["predicted"]
+    attribute = entry.get("attribute") or attribute   # 多头：每项带它的属性
     if entry["kind"] == "proposal":
         value = (f"{attribute}={predicted[0]['value']} proposed ({predicted[0]['score']:.2f})" if predicted
                  else f"{attribute} left empty (model unsure, {entry['score']:.2f})")
         return f"[{_box_text(labeled['box'])}] {labeled['label']}  {value}"
     if labeled and "value" in labeled:  # 二级分类
-        return (f"[{_box_text(labeled['box'])}] {labeled['label'] or ''}  labeled {labeled['value']}, model says "
-                f"{predicted[0]['value']} ({predicted[0]['score']:.2f})  {entry['split']}")
+        name = f"{attribute}=" if entry.get("attribute") else ""
+        return (f"[{_box_text(labeled['box'])}] {labeled['label'] or ''}  labeled {name}{labeled['value']}, model "
+                f"says {predicted[0]['value']} ({predicted[0]['score']:.2f})  {entry['split']}")
     candidates = ", ".join(f"{p['label']} {p['score']:.2f}" for p in predicted)
     kind = entry["kind"]
     if kind == "extra":
@@ -440,7 +491,12 @@ def _box_text(box: list[float]) -> str:
 
 def errors_report(document: dict, root: Path, limit: int = 40) -> list[str]:
     errors_ = document["errors"]
-    if document["task"] == "classify":
+    if document["task"] == "classify" and any(e.get("attribute") for e in errors_):
+        heads = sorted({e["attribute"] for e in errors_})
+        counts = ", ".join(f"{sum(e['attribute'] == h for e in errors_)} {h}" for h in heads)
+        lines = [f"{len(errors_)} head values on {document['crops']} crops in the {document['split']} split are "
+                 f"misclassified by run {document['run']} ({counts}; most confident first; check these labels):"]
+    elif document["task"] == "classify":
         lines = [f"{len(errors_)} of {document['crops']} crops in the {document['split']} split are misclassified "
                  f"by run {document['run']} (most confident first; check these labels):"]
     else:
@@ -484,8 +540,18 @@ def report(document: dict) -> list[str]:
     metrics = document["metrics"]
     names = list(metrics)
     lines = [f"evaluated run {document['run']} on the test split of dataset {document['dataset']} "
-             f"({document['images']} images, {document['groups']} groups)",
-             "  " + "  ".join(f"{name} {metrics[name]:.4f}" for name in names)]
+             f"({document['images']} images, {document['groups']} groups)"]
+    heads = document["thresholds"] if isinstance(document.get("thresholds"), dict) else None
+    if heads is not None:
+        # 多头：每个头一行总体指标；每类指标的列是任务的基本指标。
+        from .tasks import classify
+        names = list(classify.METRICS)
+        for attribute in heads:
+            values = "  ".join(f"{name} {metrics[f'{attribute}.{name}']:.4f}" for name in names
+                               if f"{attribute}.{name}" in metrics)
+            lines.append(f"  {attribute}: {values or 'no test crops with a value'}")
+    else:
+        lines.append("  " + "  ".join(f"{name} {metrics[name]:.4f}" for name in names))
     width = max(dataset.display_width(c["name"]) for c in [*document["classes"], {"name": "class"}])
     lines.append(f"  {dataset.pad('class', width)}  {'inst':>5} " + " ".join(f"{name:>9}" for name in names))
     missing = []
@@ -497,15 +563,20 @@ def report(document: dict) -> list[str]:
         lines.append(f"  {dataset.pad(item['name'], width)}  {item['instances']:5d} {values}")
     if missing:
         lines.append(f"  not evaluated (no test instances): {', '.join(missing)}")
-    if document.get("thresholds"):
+    if heads is not None:
+        for attribute, rows in heads.items():
+            lines += [line.replace("  classifier-threshold sweep", f"  {attribute}: classifier-threshold sweep", 1)
+                      for line in tasks.get(document["task"]).threshold_lines(rows)]
+    elif document.get("thresholds"):
         lines += tasks.get(document["task"]).threshold_lines(document["thresholds"])
     by_source = (document.get("slices") or {}).get("source") or {}
     if by_source:
+        columns = [f"{attribute}.recall" for attribute in heads] if heads is not None else names
         width = max(dataset.display_width(name) for name in [*by_source, "source"])
         lines.append("  by source (evaluate.slices):")
-        lines.append(f"    {dataset.pad('source', width)}  {'images':>6} " + " ".join(f"{n:>9}" for n in names))
+        lines.append(f"    {dataset.pad('source', width)}  {'images':>6} " + " ".join(f"{n:>9}" for n in columns))
         for source, item in by_source.items():
-            values = " ".join(f"{item['metrics'][n]:9.4f}" for n in names)
+            values = " ".join(f"{item['metrics'][n]:9.4f}" if n in item["metrics"] else f"{'-':>9}" for n in columns)
             lines.append(f"    {dataset.pad(source, width)}  {item['images']:6d} {values}")
     return lines
 

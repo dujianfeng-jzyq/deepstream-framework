@@ -26,3 +26,10 @@ def run(path: Path, batch):
     session = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     [output] = session.get_outputs()
     return session.run([output.name], {session.get_inputs()[0].name: batch})[0]
+
+
+def run_all(path: Path, batch) -> list:
+    """同 run，返回全部输出，按 ONNX 图中输出的顺序（多头模型的头的顺序）。"""
+    import onnxruntime
+    session = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    return session.run([output.name for output in session.get_outputs()], {session.get_inputs()[0].name: batch})

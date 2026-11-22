@@ -11,6 +11,9 @@ engine 是目标机生成的派生物，必须写到 /data/engines/<id>/ 下：�
 
 还没有发布的模型（只有 model.yaml）可以存在，但不能有引用它的 nvinfer 配置。
 
+多头二级模型（model.yaml 的 heads，docs/training.md §12.1）没有顶层 classes：每个头是一个属性及其取值，导出为
+一个 softmax 输出层，labels.txt 每行对应一个头。发布记录的 heads 只含部署契约（属性与取值，按输出层顺序）。
+
 二级模型（model.yaml 的 cascade，docs/training.md §12）的 nvinfer 配置对照父模型检查：process-mode=2、
 operate-on-gie-id 等于父模型配置的 gie-unique-id、operate-on-class-ids 等于 cascade.classes 按父模型发布的
 类别换算出的类别号。父模型重新发布并改变了类别号时，二级模型在打包前失败，而不是在现场作用于错误的类别。
@@ -36,8 +39,9 @@ SCHEMA = 1
 # 已知输出布局的最后一维（每个候选的字段数）。未列出的布局不做形状检查：
 # 新的解析插件可以引入新布局而不修改框架，代价是导出形状只由插件自己的测试保证。
 OUTPUT_FIELDS = {"xyxy-confidence-class_id": 6}
-# 分类布局：唯一输出 [batch, 类别数] 的 softmax 概率，由 nvinfer 内置的分类解析读取（network-type=1）；
-# labels.txt 是一行、以 ; 分隔的类别名。
+# 分类布局：每个头一个 [batch, 取值数] 的 softmax 输出层，由 nvinfer 内置的分类解析读取（network-type=1），
+# 它逐层取最大概率，输出层序号即 NvDsLabelInfo.label_id；labels.txt 每行对应一个输出层、以 ; 分隔取值。
+# 单属性模型是只有一个头的情形：唯一输出 [batch, 类别数]，labels.txt 一行。
 SOFTMAX = "softmax"
 SERVICE_LOCK = "models.lock.json"
 
@@ -64,16 +68,43 @@ def check(root: Path) -> None:
         raise DeployError("model check failed:\n  " + "\n  ".join(problems))
 
 
+def heads(document: dict) -> list[dict] | None:
+    """规格或发布记录中的部署契约头：[{"attribute", "classes"}]，按输出层顺序；单属性模型为 None。
+    规格的头另有训练字段（ignore_classes、class_weights），不属于契约。"""
+    value = document.get("heads")
+    if not isinstance(value, list):
+        return None
+    return [{"attribute": item.get("attribute"), "classes": item.get("classes")} if isinstance(item, dict) else item
+            for item in value]
+
+
+def output_classes(document: dict) -> list[list[str]]:
+    """每个输出层的类别名：多头模型每个头一层，其余一层（classes）。"""
+    found = heads(document)
+    if found is not None:
+        return [list(item["classes"]) for item in found]
+    return [list(document.get("classes") or [])]
+
+
+def contract_classes(document: dict) -> list[str] | None:
+    """下游确认的类别列表（models.lock.json，§15.1）：多头模型按头展开为“属性=取值”，顺序即输出层与取值号。"""
+    found = heads(document)
+    if found is not None:
+        return [f"{item['attribute']}={value}" for item in found for value in item["classes"]]
+    value = document.get("classes")
+    return value if isinstance(value, list) else None
+
+
 def published_classes(root: Path, model: str) -> list[str] | None:
-    """模型发布的类别（release.json）；还没有发布时为 None。"""
+    """模型发布的类别（release.json，多头模型按头展开，见 contract_classes）；还没有发布时为 None。"""
     path = root / layout.MODELS / model / RELEASE
     if not path.is_file():
         return None
     try:
-        value = json.loads(path.read_text(encoding="utf-8")).get("classes")
+        value = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as error:
         raise DeployError(f"{path}: {error}") from error
-    return value if isinstance(value, list) else None
+    return contract_classes(value) if isinstance(value, dict) else None
 
 
 def read_service_lock(path: Path) -> dict[str, list[str]]:
@@ -188,12 +219,10 @@ def check_spec(name: str, spec: dict) -> list[str]:
         problems.append(f"{SPEC}: schema must be {SCHEMA}")
     if spec.get("id") != name:
         problems.append(f"{SPEC}: id must equal the directory name {name!r}")
-    classes = spec.get("classes")
-    if not isinstance(classes, list) or not classes or \
-            not all(isinstance(item, str) and item.strip() for item in classes):
-        problems.append(f"{SPEC}: classes must be a non-empty list of names")
-    elif len(set(classes)) != len(classes):
-        problems.append(f"{SPEC}: class names must be unique")
+    if "heads" in spec:
+        problems += _check_heads(spec)
+    else:
+        problems += _check_names(spec.get("classes"), "classes")
     size = spec.get("input")
     if not isinstance(size, dict) or not all(isinstance(size.get(k), int) and size[k] > 0
                                              for k in ("width", "height")):
@@ -207,6 +236,39 @@ def check_spec(name: str, spec: dict) -> list[str]:
     return problems
 
 
+def _check_names(classes: object, where: str) -> list[str]:
+    if not isinstance(classes, list) or not classes or \
+            not all(isinstance(item, str) and item.strip() for item in classes):
+        return [f"{SPEC}: {where} must be a non-empty list of names"]
+    if len(set(classes)) != len(classes):
+        return [f"{SPEC}: class names must be unique" if where == "classes" else f"{SPEC}: {where}: names must be unique"]
+    return []
+
+
+def _check_heads(spec: dict) -> list[str]:
+    """多头二级模型：每个头一个属性与它的取值（至少两个），属性各不相同；没有顶层 classes。"""
+    value = spec["heads"]
+    problems = []
+    if "classes" in spec:
+        problems.append(f"{SPEC}: give either classes (one attribute) or heads, not both")
+    if spec.get("output_layout") != SOFTMAX or spec.get("cascade") is None:
+        problems.append(f"{SPEC}: heads are for second-stage classify models (cascade, output_layout {SOFTMAX})")
+    if not isinstance(value, list) or not value or not all(isinstance(item, dict) for item in value):
+        return problems + [f"{SPEC}: heads must be a non-empty list of {{attribute, classes}}"]
+    attributes = [item.get("attribute") for item in value]
+    for index, item in enumerate(value):
+        attribute = item.get("attribute")
+        if not isinstance(attribute, str) or not attribute.strip():
+            problems.append(f"{SPEC}: heads[{index}].attribute must name a box attribute")
+            continue
+        problems += _check_names(item.get("classes"), f"heads[{index}].classes ({attribute})")
+        if isinstance(item.get("classes"), list) and len(item["classes"]) < 2:
+            problems.append(f"{SPEC}: heads[{index}] ({attribute}) needs at least two classes")
+    if len(set(a for a in attributes if isinstance(a, str))) != len(attributes):
+        problems.append(f"{SPEC}: each attribute can be one head only")
+    return problems
+
+
 def _check_release(directory: Path, spec: dict, release: dict) -> list[str]:
     if not isinstance(release, dict):
         return [f"{RELEASE} must be an object"]
@@ -216,8 +278,11 @@ def _check_release(directory: Path, spec: dict, release: dict) -> list[str]:
     if release.get("model") != spec["id"]:
         problems.append(f"{RELEASE}: model must be {spec['id']!r}")
     # 规格在发布之后改动了契约：已发布的产物不再符合，必须重新训练并发布。
+    if heads(release) != heads(spec):
+        problems.append(f"heads in {SPEC} differ from the published release; retrain and publish, or restore the "
+                        "published value")
     for key in ("classes", "input", "output_layout"):
-        if release.get(key) != spec[key]:
+        if release.get(key) != spec.get(key):
             problems.append(f"{key} in {SPEC} differs from the published release; "
                             "retrain and publish, or restore the published value")
 
@@ -241,8 +306,10 @@ def _check_release(directory: Path, spec: dict, release: dict) -> list[str]:
     labels = directory / ARTIFACTS / "labels.txt"
     if labels.is_file():
         lines = labels.read_text(encoding="utf-8").splitlines()
-        if spec["output_layout"] == SOFTMAX and lines != [";".join(spec["classes"])]:
-            problems.append(f"{ARTIFACTS}/labels.txt must be one line with the classes of {SPEC} separated by ;")
+        if spec["output_layout"] == SOFTMAX and lines != [";".join(names) for names in output_classes(spec)]:
+            problems.append(f"{ARTIFACTS}/labels.txt must have one line per head with its classes separated by ;"
+                            if "heads" in spec else
+                            f"{ARTIFACTS}/labels.txt must be one line with the classes of {SPEC} separated by ;")
         elif spec["output_layout"] != SOFTMAX and lines != spec["classes"]:
             problems.append(f"{ARTIFACTS}/labels.txt must list the classes of {SPEC}, one per line, in order")
     problems += check_signature(spec, release.get("onnx"))
@@ -261,11 +328,19 @@ def check_signature(spec: dict, onnx: object) -> list[str]:
         problems.append(f"exported input shape {shape} does not match input {spec['input']} (NCHW, 3 channels)")
     elif not dynamic and shape[0] != onnx.get("batch"):
         problems.append(f"exported input batch {shape[0]} differs from the recorded batch {onnx.get('batch')}")
-    fields = len(spec["classes"]) if spec["output_layout"] == SOFTMAX else OUTPUT_FIELDS.get(spec["output_layout"])
+    fields = OUTPUT_FIELDS.get(spec["output_layout"])
     if spec["output_layout"] == SOFTMAX:
+        # nvinfer 按 engine 的输出顺序把第 n 个输出层当作 labels.txt 的第 n 行：顺序与形状都要对上。
+        sizes = [len(names) for names in output_classes(spec)]
         outputs = onnx["outputs"]
-        if len(outputs) != 1 or len(outputs[0].get("shape") or []) != 2 or outputs[0]["shape"][-1] != fields:
-            problems.append(f"{SOFTMAX} needs one [batch, {fields}] output (one probability per class)")
+        found = [output.get("shape") or [] for output in outputs]
+        if len(found) != len(sizes) or any(len(shape) != 2 or shape[-1] != size for shape, size in zip(found, sizes)):
+            if "heads" in spec:
+                expected = ", ".join(f"[batch, {size}]" for size in sizes)
+                problems.append(f"{SOFTMAX} needs {len(sizes)} outputs {expected} in head order (one probability per "
+                                f"class), got {found}")
+            else:
+                problems.append(f"{SOFTMAX} needs one [batch, {sizes[0]}] output (one probability per class)")
     elif fields is not None:
         outputs = onnx["outputs"]
         last = (outputs[0].get("shape") or [None])[-1] if len(outputs) == 1 else None
@@ -309,7 +384,10 @@ def _check_nvinfer(directory: Path, config: Path, spec: dict, release: dict | No
         problems.append(f"{name}: model-engine-file must be a file under {engines} "
                         f"(the models directory is read-only), got {engine or 'nothing'}")
     classes = properties.get("num-detected-classes")
-    if classes is not None and classes != str(len(spec["classes"])):
+    if classes is not None and "heads" in spec:
+        problems.append(f"{name}: num-detected-classes is for detectors; a multi-head classifier takes its heads "
+                        "from labels.txt")
+    elif classes is not None and classes != str(len(spec["classes"])):
         problems.append(f"{name}: num-detected-classes={classes} but {SPEC} has {len(spec['classes'])} classes")
     onnx = release.get("onnx") or {}
     batch = properties.get("batch-size", "1")

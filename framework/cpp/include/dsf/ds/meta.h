@@ -27,6 +27,8 @@ struct Classification {
   int class_id = 0;
   std::string label;
   double confidence = 0;
+  // 分类器的第几个输出层（属性头，NvDsLabelInfo::label_id）：多头二级模型的每个头一层，单属性模型为 0。
+  int attribute_id = 0;
 };
 
 struct ObjectRecord {

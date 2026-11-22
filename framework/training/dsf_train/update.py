@@ -344,7 +344,7 @@ def add_source(repo: Path, root: Path, spec: dict, source: str, reason: str = ""
             raise TrainError(f"source {source} is not labeled for {', '.join(missing)} (cascade.classes of "
                              f"{spec['id']}): add it to the parent first: train update {parent} source add {source}")
         classes, plans = have, []
-        lines.append(f"  source {source}: {spec['id']} reads {spec['data']['from_parent']['attribute']} on its "
+        lines.append(f"  source {source}: {spec['id']} reads {'、'.join(sorted(_reads(spec)))} on its "
                      f"{', '.join(spec['cascade']['classes'])} boxes")
     else:
         missing = [name for name in spec["classes"] if name not in have]
@@ -385,22 +385,55 @@ def remove_source(repo: Path, root: Path, spec: dict, source: str) -> Result:
 
 
 # 二级模型：类别是父类别框上一个属性的取值（§12）。改动的是标注中的属性值，不是来源的类别，所以来源的类别不变。
+# 多头模型（§12.1）的每个头是一个属性，--head 指出改哪个头的取值。改写只涉及 cascade.classes 上的框：不同族的
+# 同名属性（例如两种父类别上都有的“破损”）互不相干。
 
 
-def _value_scope(repo: Path, root: Path, spec: dict) -> tuple[str, set[str], list[Path]]:
-    """(属性, 触发类别, 来源中的标注文件)。同一来源中同名属性是同一个属性：另一个二级模型也在这些来源上
-    声明它时拒绝，两边的取值必须一起改（暂不支持）。"""
-    attribute = spec["data"]["from_parent"]["attribute"]
+def _head(spec: dict, name: str | None) -> dict:
+    """要改取值的头：{"attribute", "classes", "ignore_classes"}。单属性模型只有一个头。"""
+    from .tasks import classify
+    if "heads" not in spec:
+        return classify.heads(spec)[0]
+    try:
+        return classify.head(spec, name)
+    except KeyError:
+        raise TrainError(f"{spec['id']} has no head {name!r} (heads: "
+                         f"{', '.join(h['attribute'] for h in spec['heads'])})") from None
+
+
+def _write_values(repo: Path, spec: dict, head: dict, key: str, values: list[str]) -> None:
+    """改写头的 classes 或 ignore_classes：多头模型改 heads 中的那一项，单属性模型改 classes 或
+    data.ignore_classes。"""
+    if "heads" in spec:
+        specs.write_head_list(repo, spec["id"], head["attribute"], key, values)
+    elif key == "classes":
+        specs.write_classes(repo, spec["id"], values)
+    else:
+        specs.write_data_list(repo, spec["id"], "ignore_classes", values)
+
+
+def _reads(spec: dict) -> set[str]:
+    """二级模型读取的属性。"""
+    if "heads" in spec:
+        return {head["attribute"] for head in spec["heads"]}
+    return {spec["data"]["from_parent"]["attribute"]}
+
+
+def _value_scope(repo: Path, root: Path, spec: dict, attribute: str) -> tuple[set[str], list[Path]]:
+    """(触发类别, 来源中的标注文件)。同一来源中同一父类别上的同名属性是同一个属性：另一个二级模型在共有的
+    来源中、在重叠的父类别上也读它时拒绝，两边的取值必须一起改（暂不支持）。"""
     own = set(spec["data"]["sources"])
+    parents = set(spec["cascade"]["classes"])
     others = [model_id for model_id, other in sorted(_models(repo).items())
-              if model_id != spec["id"] and other.get("cascade")
-              and other["data"]["from_parent"]["attribute"] == attribute and own & set(other["data"]["sources"])]
+              if model_id != spec["id"] and other.get("cascade") and attribute in _reads(other)
+              and own & set(other["data"]["sources"]) and parents & set(other["cascade"]["classes"])]
     if others:
-        raise TrainError(f"{', '.join(others)} also read attribute {attribute} in the sources of {spec['id']}: one "
-                         "attribute has one set of values in a source, so change them together by hand")
+        raise TrainError(f"{', '.join(others)} also read attribute {attribute} on the same parent classes in the "
+                         f"sources of {spec['id']}: one attribute has one set of values there, so change them "
+                         "together by hand")
     files = [path for source in sorted(own) for path in _annotations(root, source)]
     _check_writable(files + [specs.path(repo, spec["id"])])
-    return attribute, set(spec["cascade"]["classes"]), files
+    return parents, files
 
 
 def _value_lines(repo: Path, spec: dict, sources_names: list[str]) -> list[str]:
@@ -409,73 +442,80 @@ def _value_lines(repo: Path, spec: dict, sources_names: list[str]) -> list[str]:
         f"{spec['cascade']['parent']} again"]
 
 
-def rename_value(repo: Path, root: Path, spec: dict, old: str, new: str) -> Result:
-    """二级模型的类别改名：来源中属性取值 old 改为 new（所有框：同一来源中同名属性含义相同），再改规格。"""
-    ignored = spec["data"].get("ignore_classes") or []
-    if old not in spec["classes"]:
-        raise TrainError(f"{old} is not a class of {spec['id']} (a value of "
-                         f"{spec['data']['from_parent']['attribute']})")
+def rename_value(repo: Path, root: Path, spec: dict, old: str, new: str, head: str | None = None) -> Result:
+    """二级模型的类别改名：来源中 cascade.classes 框上的属性取值 old 改为 new，再改规格。"""
+    found = _head(spec, head)
+    attribute, ignored = found["attribute"], found["ignore_classes"]
+    if old not in found["classes"]:
+        raise TrainError(f"{old} is not a class of {spec['id']} (a value of {attribute})")
     if not new.strip() or new != new.strip():
         raise TrainError(f"invalid class name {new!r}")
-    if new in spec["classes"] or new in ignored:
-        raise TrainError(f"{spec['id']} already has {new} in classes or data.ignore_classes")
-    attribute, _, files = _value_scope(repo, root, spec)
-    count = sum(xanylabeling.rewrite_attribute(path, attribute, {old: new}) for path in files)
-    specs.write_classes(repo, spec["id"], [new if name == old else name for name in spec["classes"]])
-    return Result([f"renamed {old} to {new} in {spec['id']}", f"  {count} boxes with {attribute}={old} rewritten",
+    if new in found["classes"] or new in ignored:
+        raise TrainError(f"{spec['id']} already has {new} in the classes or ignore_classes of {attribute}")
+    parents, files = _value_scope(repo, root, spec, attribute)
+    count = sum(xanylabeling.rewrite_attribute(path, attribute, {old: new}, parents) for path in files)
+    _write_values(repo, spec, found, "classes", [new if name == old else name for name in found["classes"]])
+    return Result([f"renamed {old} to {new} in {spec['id']} ({attribute})",
+                   f"  {count} boxes with {attribute}={old} rewritten",
                    *_value_lines(repo, spec, spec["data"]["sources"])], list(spec["data"]["sources"]))
 
 
-def retire_value(repo: Path, root: Path, spec: dict, name: str, into: str | None = None) -> Result:
+def retire_value(repo: Path, root: Path, spec: dict, name: str, into: str | None = None,
+                 head: str | None = None) -> Result:
     """二级模型删除一个类别，后面的类别号前移。--into 把来源中的这个取值改为另一个类别；否则取值留在标注中，
-    记入 data.ignore_classes（这样的框不收入，与“未知”一样）。"""
-    classes = spec["classes"]
+    记入忽略值（单属性模型的 data.ignore_classes，多头模型这个头的 ignore_classes；这样的框不收入或只屏蔽
+    这个头，与“未知”一样）。"""
+    found = _head(spec, head)
+    attribute, classes = found["attribute"], found["classes"]
     if name not in classes:
-        raise TrainError(f"{name} is not a class of {spec['id']}")
+        raise TrainError(f"{name} is not a class of {spec['id']} (a value of {attribute})")
     if len(classes) <= 2:
-        raise TrainError(f"{spec['id']} would have one class left: a classifier needs two")
+        raise TrainError(f"{spec['id']} would have one class left in {attribute}: a classifier needs two")
     if into is not None and (into == name or into not in classes):
-        raise TrainError(f"--into must name another class of {spec['id']}")
-    attribute, _, files = _value_scope(repo, root, spec)
+        raise TrainError(f"--into must name another class of {attribute} in {spec['id']}")
+    parents, files = _value_scope(repo, root, spec, attribute)
     remaining = [c for c in classes if c != name]
     if into is None:
-        ignored = spec["data"].get("ignore_classes") or []
-        if name not in ignored:
-            specs.write_data_list(repo, spec["id"], "ignore_classes", [*ignored, name])
-        specs.write_classes(repo, spec["id"], remaining)
+        if name not in found["ignore_classes"]:
+            _write_values(repo, spec, found, "ignore_classes", [*found["ignore_classes"], name])
+        _write_values(repo, spec, found, "classes", remaining)
         lines = [f"retired {name} from {spec['id']}: boxes with {attribute}={name} stay as they are and are left out "
-                 "(data.ignore_classes)"]
+                 "(ignore_classes)"]
     else:
-        count = sum(xanylabeling.rewrite_attribute(path, attribute, {name: into}) for path in files)
-        specs.write_classes(repo, spec["id"], remaining)
-        lines = [f"merged {name} into {into} in {spec['id']}", f"  {count} boxes with {attribute}={name} rewritten"]
+        count = sum(xanylabeling.rewrite_attribute(path, attribute, {name: into}, parents) for path in files)
+        _write_values(repo, spec, found, "classes", remaining)
+        lines = [f"merged {name} into {into} in {spec['id']} ({attribute})",
+                 f"  {count} boxes with {attribute}={name} rewritten"]
     return Result([*lines, *_renumber_lines(classes, name), *_value_lines(repo, spec, spec["data"]["sources"])],
                   list(spec["data"]["sources"]))
 
 
-def add_value(repo: Path, root: Path, spec: dict, name: str, from_class: str | None = None) -> Result:
+def add_value(repo: Path, root: Path, spec: dict, name: str, from_class: str | None = None,
+              head: str | None = None) -> Result:
     """二级模型追加一个类别（类别号在最后）。--from 给出新类别以前被标成的取值：触发类别框上的这个取值被删去，
-    这些框成为没有取值、不进入数据集，由 train prelabel <id> 提议、人在复核集中核对后写回；图片的 checked 不变，
-    父模型照常使用它们。没有 --from 时标注不变。值在 data.ignore_classes 中时移出，那些框从此收入。"""
-    ignored = spec["data"].get("ignore_classes") or []
+    这些框成为没有取值、不进入数据集（多头模型只屏蔽这个头），由 train prelabel <id> 提议、人在复核集中核对后
+    写回；图片的 checked 不变，父模型照常使用它们。没有 --from 时标注不变。值在忽略值中时移出，那些框从此收入。"""
+    found = _head(spec, head)
+    attribute, ignored = found["attribute"], found["ignore_classes"]
     if not name.strip() or name != name.strip():
         raise TrainError(f"invalid class name {name!r}")
-    if name in spec["classes"]:
-        raise TrainError(f"{spec['id']} already has a class {name}")
-    if from_class is not None and from_class not in spec["classes"] and from_class not in ignored:
-        raise TrainError(f"--from must name a class of {spec['id']} or a value in data.ignore_classes")
-    attribute, parents, files = _value_scope(repo, root, spec)
-    lines = [f"added {name} to {spec['id']} as class {len(spec['classes'])}"]
+    if name in found["classes"]:
+        raise TrainError(f"{spec['id']} already has a class {name} in {attribute}")
+    if from_class is not None and from_class not in found["classes"] and from_class not in ignored:
+        raise TrainError(f"--from must name a class of {attribute} in {spec['id']} or one of its ignored values")
+    parents, files = _value_scope(repo, root, spec, attribute)
+    lines = [f"added {name} to {spec['id']} as class {len(found['classes'])} of {attribute}"]
     if from_class is not None:
         count = sum(xanylabeling.rewrite_attribute(path, attribute, {from_class: None}, parents) for path in files)
         lines.append(f"  {count} boxes with {attribute}={from_class} lost the value; next: train prelabel {spec['id']} "
                      f"--source <source> proposes values for them with the current model, and you correct them to "
                      f"{name} where it applies in the review")
     if name in ignored:
-        specs.write_data_list(repo, spec["id"], "ignore_classes", [v for v in ignored if v != name])
-        lines.append(f"  {name} is no longer in data.ignore_classes: its boxes are samples from now on")
-    specs.write_classes(repo, spec["id"], [*spec["classes"], name])
-    lines += _publish_rename_note(repo, spec, name)
+        _write_values(repo, spec, found, "ignore_classes", [v for v in ignored if v != name])
+        lines.append(f"  {name} is no longer ignored: its boxes are samples of {attribute} from now on")
+    _write_values(repo, spec, found, "classes", [*found["classes"], name])
+    if "heads" not in spec:
+        lines += _publish_rename_note(repo, spec, name)
     return Result([*lines, *_value_lines(repo, spec, spec["data"]["sources"])], list(spec["data"]["sources"]))
 
 
@@ -519,8 +559,14 @@ def _republish_lines(repo: Path, model_ids: list[str], sources_changed: bool = F
 
 def status(root: Path, spec: dict) -> list[str]:
     """train update <id> 不带操作时：类别，每个来源的复核进度，以及模型的类别不在来源中的问题。"""
-    lines = [f"{spec['id']}: {len(spec['classes'])} classes"]
-    lines += [f"  {index:3d} {name}" for index, name in enumerate(spec["classes"])]
+    if "heads" in spec:
+        lines = [f"{spec['id']}: {len(spec['heads'])} heads"]
+        lines += [f"  {index:3d} {head['attribute']}: {', '.join(head['classes'])}"
+                  + (f" (ignored: {', '.join(head['ignore_classes'])})" if head.get("ignore_classes") else "")
+                  for index, head in enumerate(spec["heads"])]
+    else:
+        lines = [f"{spec['id']}: {len(spec['classes'])} classes"]
+        lines += [f"  {index:3d} {name}" for index, name in enumerate(spec["classes"])]
     now = sources.model_sources(root, spec)
     for source in now:
         directory = paths.source_dir(root, source)

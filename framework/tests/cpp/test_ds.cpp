@@ -173,7 +173,7 @@ TEST(detection_message_schema) {
   object.confidence = 0.98765;
   object.box = {-5.5, 10.9, 50, 100};  // 裁剪到帧内
   object.track_id = 0;                   // 0 是合法编号
-  object.classes.push_back({2, 1, "red", 0.5});
+  object.classes.push_back({2, 1, "red", 0.5, 3});
   frame.objects.push_back(object);
   ObjectRecord tiny;
   tiny.box = {10.2, 10.2, 0.5, 0.5};  // 取整后零宽，被丢弃
@@ -193,6 +193,7 @@ TEST(detection_message_schema) {
   CHECK_EQ(item["bbox"]["width"].get<int>(), 44);
   CHECK_EQ(item["bbox"]["height"].get<int>(), 40);
   CHECK_EQ(item["classes"][0]["label"].get<std::string>(), std::string("red"));
+  CHECK_EQ(item["classes"][0]["attribute_id"].get<int>(), 3);
   CHECK(!message.contains("extra"));
   CHECK(!message.contains("ntp_ms"));
 

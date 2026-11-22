@@ -2,7 +2,7 @@
 
 本文说明从数据到现场运行的模型生命周期：导入图片或视频 → 标注 → 准备数据集 → 训练与评估 → 导出与发布 → 打包安装 → 在服务器或 Jetson 上运行。
 
-已经实现：模型目录格式与打包前的模型校验（§3、§10），训练镜像与 `train init`、`train import`、`train regroup`、`train update`、`train accept`、`train prepare`（§5、§6、§15），`train run`、`train eval`（§7）与错误复核（`--errors`、`train review`，§16），`train prelabel`（§5.4），`train publish`（§8），一级检测与二级分类（§12）均可。其余按 §14 的顺序实现；整图分类与分割按 §11 留出扩展点。
+已经实现：模型目录格式与打包前的模型校验（§3、§10），训练镜像与 `train init`、`train import`、`train regroup`、`train update`、`train accept`、`train prepare`（§5、§6、§15），`train run`、`train eval`（§7）与错误复核（`--errors`、`train review`，§16），`train prelabel`（§5.4），`train publish`（§8），一级检测与二级分类（§12，含多头二级分类 §12.1）均可。其余按 §14 的顺序实现；整图分类与分割按 §11 留出扩展点。
 
 ## 1. 原则
 
@@ -25,7 +25,7 @@
 
 | 步骤 | 命令 | 作用 |
 |---|---|---|
-| 1 | `train init <模型> --task …` | 生成 `model.yaml`：任务、后端、类别等（二级模型另给父模型、父类别与属性） |
+| 1 | `train init <模型> --task …` | 生成 `model.yaml`：任务、后端、类别等（二级模型另给父模型、父类别与属性，多头二级模型给每个头的属性与取值） |
 | 2 | `train import <来源> <路径…>` | 图片去重、视频抽帧，随同名标注写入 `sources/<来源>/`；不涉及模型 |
 | 3 | `train update <模型> source add\|remove <来源>`，`add\|rename\|retire …` | 改模型的来源与类别（二级模型的类别是属性值），连同来源中的标注；重新生成标注工具文件 `<模型>.classes.txt`、`<模型>.attributes.json` |
 | 4 | `train prelabel <模型> --source <来源>`（可选） | 用已有模型（发布的或某次 run）给未标注的图片写未勾选的标注；二级模型在父模型之后运行，在这些框上填它的属性 |
@@ -79,7 +79,7 @@ models/<id>/
 ```
 
 - `task` 是 `detect`、`classify` 或 `segment`（§11），决定标注怎样解读、数据集与指标是什么、nvinfer 配置应是哪种网络。
-- `classes` 顺序即类别号。发布之后调换或删减类别会改变已部署业务与下游二级模型对类别号的解读，所以规格与发布记录不一致时校验失败：要么重新训练发布，要么恢复原值。修改类别用 `train update`，见 §15。
+- `classes` 顺序即类别号。发布之后调换或删减类别会改变已部署业务与下游二级模型对类别号的解读，所以规格与发布记录不一致时校验失败：要么重新训练发布，要么恢复原值。修改类别用 `train update`，见 §15。多头二级模型没有 `classes`，改为 `heads`（每个头一个属性及其取值，§12.1），同样按发布记录校验。
 - `input` 与 `output_layout` 是部署契约。`output_layout` 由解析插件定义，例如 `plugins/yolo-parser` 接受 `xyxy-confidence-class_id`（唯一输出层 `[batch, 候选数, 6]`）。
 - `cascade`（可选）声明这是二级模型及它作用于一级模型的哪些类别（§12）。
 - 应用配置引用 `${CONTAINER_MODELS_PATH}/<id>/nvinfer.txt`；engine 由 `model-engine-builder` 按 `model-engine-file` 在目标机构建，产物更新后指纹变化，自动重建。`model-engine-file` 必须在 `/data/engines/<id>/` 下：模型目录对所有容器只读，数据目录跨发布与清洁安装保留。
@@ -126,7 +126,7 @@ ONNX 用 Git LFS 存放（`.gitattributes` 中的 `models/*/artifacts/*.onnx`）
 
 ### 5.2 标注：X-AnyLabeling
 
-在 X-AnyLabeling 中打开 `sources/<来源>/`，先导入 `<模型>.classes.txt` 作为预设类别；要标形状属性（二级模型的标签，§12）时载入 `<模型>.attributes.json`：Image Classifier（Ctrl+3）的 MultiTask 中对象选择框旁的上传按钮。两个文件按**检测模型**生成，每个检测模型一对：`data.sources` 中有这个来源的检测模型，以及 `data.sources` 中有它的二级模型的父模型。二级模型没有自己的文件：它的类别是父模型框上的属性值，它声明的属性合在父模型的属性文件中。X-AnyLabeling 同一时间只载入一个属性文件，文件中没有的属性在工具中看不到、可能在保存时被覆盖，所以不按二级模型分文件：载入父模型的一对文件，一次看全全部属性。文件由工具生成、不手写，也没有单独的命令：`train update`、`train import`、`train prelabel` 与 `train prepare`（在读取标注之前，所以 prepare 因标注问题失败时它已是最新）顺带重新生成，输出中给出位置；不再有模型使用的文件随之删除。属性文件的内容：二级模型声明的属性（`data.from_parent.attribute`）出现在它的 `cascade.classes` 上，取值为 `classes` 加 `ignore_classes`，只计入 `data.sources` 中有这个来源的二级模型——所以把来源加入二级模型之后，标注之前就有全部取值；标注中已有的、父模型类别框上的属性全部保留；同一来源中同名属性的取值取各类别上的并集，模型没有声明的取值按字符排序，重新生成时顺序不变；模型的每个类别都有一项，没有属性的类别是空项（X-AnyLabeling 4.0.6 要求属性文件列出全部类别）。标注中有模型不接受的取值时给出警告（`prepare` 会拒绝它们）。暂时不成立的规格（例如父类别改名后 `cascade.classes` 还没改写）不使命令失败，只是这次不计入它，并说明原因。标注保存为图像旁的同名 JSON（LabelMe 兼容格式），以 4.0.6 实际保存的文件为准（样例见 `framework/tests/python/data/x-anylabeling-4.0.6/`）：
+在 X-AnyLabeling 中打开 `sources/<来源>/`，先导入 `<模型>.classes.txt` 作为预设类别；要标形状属性（二级模型的标签，§12）时载入 `<模型>.attributes.json`：Image Classifier（Ctrl+3）的 MultiTask 中对象选择框旁的上传按钮。两个文件按**检测模型**生成，每个检测模型一对：`data.sources` 中有这个来源的检测模型，以及 `data.sources` 中有它的二级模型的父模型。二级模型没有自己的文件：它的类别是父模型框上的属性值，它声明的属性合在父模型的属性文件中。X-AnyLabeling 同一时间只载入一个属性文件，文件中没有的属性在工具中看不到、可能在保存时被覆盖，所以不按二级模型分文件：载入父模型的一对文件，一次看全全部属性。文件由工具生成、不手写，也没有单独的命令：`train update`、`train import`、`train prelabel` 与 `train prepare`（在读取标注之前，所以 prepare 因标注问题失败时它已是最新）顺带重新生成，输出中给出位置；不再有模型使用的文件随之删除。属性文件的内容：二级模型声明的属性（`data.from_parent.attribute`，多头模型的每个头）出现在它的 `cascade.classes` 上，取值为这个属性的取值加忽略值，只计入 `data.sources` 中有这个来源的二级模型——所以把来源加入二级模型之后，标注之前就有全部取值；标注中已有的、父模型类别框上的属性全部保留；属性按（类别, 属性）区分：不同类别上的同名属性（例如防撞桶与防撞垫上都有的“破损”）各有各的取值，同一类别上的同名属性是同一个属性，在它上面声明这个属性的模型必须给出相同的取值，再并上这个类别的框上出现过的取值，模型没有声明的取值按字符排序，重新生成时顺序不变；模型的每个类别都有一项，没有属性的类别是空项（X-AnyLabeling 4.0.6 要求属性文件列出全部类别）。标注中有模型不接受的取值时给出警告（`prepare` 会拒绝它们）。暂时不成立的规格（例如父类别改名后 `cascade.classes` 还没改写）不使命令失败，只是这次不计入它，并说明原因。标注保存为图像旁的同名 JSON（LabelMe 兼容格式），以 4.0.6 实际保存的文件为准（样例见 `framework/tests/python/data/x-anylabeling-4.0.6/`）：
 
 - 顶层：`imagePath`、`imageWidth`、`imageHeight`、`shapes`、图像级 `flags`、`checked`（工具中的“已检查”状态）；`imageData` 为空（图像不嵌入 JSON，非空时忽略）。
 - 每个形状：`label`、`points`、`shape_type`、`difficult`、`attributes`（形状属性，例如 `{"遮挡": "否", "破损": "否"}`），以及读取时忽略的 `group_id`、`description`、`flags`、`kie_linking`。
@@ -169,7 +169,7 @@ ONNX 用 Git LFS 存放（`.gitattributes` 中的 `models/*/artifacts/*.onnx`）
 - 写入的标注一律 `checked: false`：人在工具中修正（预测正确时直接）勾选后才进入数据集，与人工标注同一条规则（§5.2），不需要另外的确认机制。
 - 写入的文件与所用模型（发布或 run、权重 sha256、阈值）记入 `prelabel.json`，用于追溯；它不影响收录。中断后再次运行只处理剩下没有 JSON 的图片。
 - `train prepare` 对引用的来源报告每批预标注的修正量：已检查的图片中，预测框保留（同类别且 IoU ≥ 0.5，允许微调位置）、删除（或改了类别）与人补充的框各有多少，衡量模型在新数据上的表现。
-- **二级模型**（`cascade`）的标签是父类别框上的属性，它的预标注只填框上**没有取值**（缺少或为空）的属性：父类别框不小于 `data.from_parent.min_size` 的，按部署方式裁剪推理，最高类别的概率不低于 `--conf` 时填上，否则留空由人填；框与人给过的取值（包括 `data.ignore_classes` 中的“未知”）不动。每个模型的预标注只做自己的事：检测模型写框，二级模型填属性，各自可以用 `--run` 选择版本、重新运行。按图片是否勾选分两种写法：
+- **二级模型**（`cascade`）的标签是父类别框上的属性，它的预标注只填框上**没有取值**（缺少或为空）的属性（多头模型逐个头：框上缺哪些头的属性就填哪些，所用模型不认识的头不填；已勾选图片上每个（框, 头）是一项提议）：父类别框不小于 `data.from_parent.min_size` 的，按部署方式裁剪推理，最高类别的概率不低于 `--conf` 时填上，否则留空由人填；框与人给过的取值（包括 `data.ignore_classes` 中的“未知”）不动。每个模型的预标注只做自己的事：检测模型写框，二级模型填属性，各自可以用 `--run` 选择版本、重新运行。按图片是否勾选分两种写法：
   - **未勾选的图片直接写入来源。** 还没有人确认，与检测模型的预标注同一条规则。新素材的流程是先 `train prelabel <父模型>` 写出框，再 `train prelabel <二级模型>` 填属性，然后在 X-AnyLabeling 中一遍核对框与属性；父模型的预标注在输出中提示这一步。还没有标注的图片不处理（先预标注或标注父模型的框）。选中时记下标注的 sha256，写入前比对，人在工具中保存过的图片跳过；写入的图片数与所用模型记入 `prelabel.json` 的 `attribute_batches`。
   - **已勾选的图片不写来源，建立复核集** `reviews/<id>-prelabel-<来源>/`（§16.5）：例如二级模型新加入一个早已标注的来源，或 `train update <二级模型> add --from` 清空了一些取值（§15.3）。每个提议是一项：在查看器中对照框与提议的取值逐项采用、修改或保留为空，然后 `train review apply <名称>`，只写回有决定的项。写回之前 `train prepare` 提醒有未应用的决定，同名复核集有未写回的决定时不会被重新预标注替换。
   - `--conf` 的默认值 0.25 低于二分类最高类别的下限 0.5，即全部填上；提高它（例如 0.8）让没把握的框留空。`--class` 不适用于二级模型。
@@ -191,7 +191,7 @@ ONNX 用 Git LFS 存放（`.gitattributes` 中的 `models/*/artifacts/*.onnx`）
 - 在训练镜像中调用 `train.backend` 指定的后端，`train.options` 原样透传；没有给出 `imgsz` 时按 `input` 的尺寸训练。数据集、输出位置与续训由工具决定，写在 `options` 中（`data`、`project`、`name`、`resume` 等）是规格错误。
 - `train.weights` 是起点：预训练权重的文件名（在 `pretrained/` 中查找，没有时由后端下载），`run:<run>`（某次完成的 run 的最佳权重，在已有模型上用新数据继续训练），或绝对路径。起点的 sha256 记入 `run.json`。
 - `--option` 只覆盖这一次 run 的参数，例如试跑 `--option epochs=3`、选卡 `--option device=1`（多卡 `device=0,1`）；覆盖值单独记入 `run.json`，长期有效的参数写进 `model.yaml`。
-- 类别不均衡（分类）：`train.class_weights` 给交叉熵损失按类别加权，少数类的错分代价更高。取 `balanced` 时按训练划分的样本数取反比（总数 / (类别数 × 该类样本数)），或写成 `{类别: 权重}`（没写的类别为 1）。生效的权重按类别号记入 `run.json` 的 `class_weights`，训练开始时打印。加权提高少数类的 recall、通常降低它的 precision；最佳检查点按宏平均 recall 选择。检测模型不接受这一项。不做过采样：训练时的随机增强下，加权与重复样本的效果相当，而加权不改变数据集与视图。
+- 类别不均衡（分类）：`train.class_weights`（多头模型写在每个头上：`heads[].class_weights`）给交叉熵损失按类别加权，少数类的错分代价更高。取 `balanced` 时按训练划分的样本数取反比（总数 / (类别数 × 该类样本数)），或写成 `{类别: 权重}`（没写的类别为 1）。生效的权重按类别号记入 `run.json` 的 `class_weights`，训练开始时打印。加权提高少数类的 recall、通常降低它的 precision；最佳检查点按宏平均 recall 选择。检测模型不接受这一项。不做过采样：训练时的随机增强下，加权与重复样本的效果相当，而加权不改变数据集与视图。
 - 设备属于训练机而不是模型或 run：`model.yaml` 不写 `device`，在训练机上设置环境变量 `TRAIN_DEVICE`（例如 `export TRAIN_DEVICE=1`，多卡 `0,1`，由 `scripts/train.sh` 传入容器）。训练时 `--option device=…`、`model.yaml`、`TRAIN_DEVICE` 依次取第一个，生效的值记入 `run.json`；`--resume` 沿用 run 原来的设备。评估、`--errors`、预标注与发布门槛的评估按 `--device`、`TRAIN_DEVICE`、run 训练时的设备依次取第一个（多卡取第一张）：训练时用的卡之后可能被别的任务占用，不必每条命令都写 `--device`。
 - run 标识为 `<UTC 时间>-<短摘要>`（摘要来自规格、数据集与覆盖参数）；`run.json` 记录 `model.yaml` 的摘要与副本、数据集标识、类别、源码版本（与打包相同的 `-dirty` 规则）、后端与依赖版本、生效参数、命令与状态（`running`、`completed`、`failed`、`interrupted`）。
 - `--dataset` 指定的数据集必须按当前规格的类别准备。验证划分为空时拒绝训练。
@@ -212,6 +212,7 @@ ONNX 用 Git LFS 存放（`.gitattributes` 中的 `models/*/artifacts/*.onnx`）
 
 1. **门槛**（在数据集的测试划分上，默认最近一次准备的，`prepare` 或 `run`）：`evaluate.gate.min` 中的每项指标达到下限（按任务定义的比较方向）；`regression` 把 `release.json` 中的当前模型在同一测试划分上评估，新模型的指定指标下降不超过 `max_drop`。run 在该数据集上已有评估结果时直接使用（权重与数据集都不可变），`--device` 只用于需要新做的评估。
    - 没有当前模型（首次发布，§5.3）时跳过退化比较；此时 `min` 为空就没有任何门槛，要求显式的 `--accept-metrics`。
+   - **多头模型**（§12.1）：不带前缀的指标（`recall`）对每个头分别检查，`<属性>.<指标>`（例如 `遮挡.recall`）只检查这个头；测试划分中没有某个头的取值时，它的下限不通过，退化比较跳过它。退化比较要求当前发布的头与规格相同（属性、取值与顺序），不同时与“当前模型无法重新评估”一样要求 `--accept-metrics`。
    - **测试实例少时按一个实例的影响放宽。** 一个测试实例能使指标变化多少由任务给出：各类平均的指标（检测的全部指标、二级分类的 `recall` 与 `precision`）是 1/(有测试实例的类别数 × 最稀有类别的实例数)，二级分类的 `accuracy` 是 1/裁剪总数。小于它的下降不是退化的证据（只是这一个实例），门槛允许 max(`max_drop`, 它)，在输出与 `release.json` 的 `resolution`、`allowed` 中写明是哪个类别、多少实例。例如测试划分中“遮挡=是”只有 22 个时，一个裁剪使宏平均 recall 变化 0.0227，0.01 的 `max_drop` 无从判断；要更严的门槛，就给测试划分增加这个类别的实例。
    - 当前模型无法重新评估（它的 run 不在这台训练机上、权重的 sha256 不符、类别已改变）时同样要求 `--accept-metrics`，而不是悄悄跳过比较。
    - `--accept-metrics` 只放行“没有可对照的东西”，未达到下限或退化超限时总是拒绝。门槛的结果（含是否靠 `--accept-metrics` 放行）写进 `release.json`。
@@ -237,7 +238,7 @@ nvinfer 配置是人工维护的运行参数，引用 `artifacts/model.onnx` 与
 
 - `scripts/build-release.sh` 在渲染之后、检查镜像之前执行模型校验（也可单独运行 `framework/deploy/dsf-deploy.py check-models`）。已实现的检查：规格完整；规格的类别、输入、输出布局与发布记录一致；产物与 sha256 一致且没有未发布的文件；`labels.txt` 与类别一致；导出签名符合输入尺寸与已知输出布局；nvinfer 配置引用的 ONNX 与标签是已发布产物，`model-engine-file` 在 `/data/engines/<id>/` 下，`num-detected-classes` 等于类别数，固定 batch 导出时 `batch-size` 与之相等。
 - 服务的类别依赖（§15.1）：`services/<服务>/models.lock.json` 记录的各模型类别必须与模型的 `release.json` 相同，不同时打印差异（`dsf-deploy.py lock-models <服务> [<模型>…]` 看过差异后重写）；没有这个文件的服务不检查。发布包不带 `services/`，这项只在开发机打包时检查。
-- 二级模型（§12）另外检查：`softmax` 输出为 `[batch, 类别数]`；`labels.txt` 为一行、以 `;` 分隔；nvinfer 配置的 `network-type=1`、`process-mode=2`，`operate-on-gie-id` 与 `operate-on-class-ids` 与一级模型的配置和发布对得上。
+- 二级模型（§12）另外检查：`softmax` 输出为 `[batch, 类别数]`；`labels.txt` 为一行、以 `;` 分隔；多头模型（§12.1）输出层的个数等于头数、依次为 `[batch, 该头取值数]`，`labels.txt` 每个头一行，发布记录的 `heads` 与规格相同，nvinfer 配置不写 `num-detected-classes`；nvinfer 配置的 `network-type=1`、`process-mode=2`，`operate-on-gie-id` 与 `operate-on-class-ids` 与一级模型的配置和发布对得上。
 - 模型随发布包进入安装目录的 `models/`；`model-engine-builder` 在目标 GPU 上构建 engine，Jetson 与服务器各自构建，engine 不进包。
 
 ## 11. 任务扩展
@@ -247,7 +248,7 @@ nvinfer 配置是人工维护的运行参数，引用 `artifacts/model.onnx` 与
 | 任务 | 标注 | 后端视图（Ultralytics） | 指标 | nvinfer | 输出与解析 | 状态 |
 |---|---|---|---|---|---|---|
 | detect | 矩形框 | YOLO 检测格式 | mAP | `network-type=0` | `xyxy-confidence-class_id`，`plugins/yolo-parser` | 首先实现 |
-| classify | 父类别框上的属性（二级，§12） | 按类别分目录的裁剪 | accuracy、宏平均与每类 P/R | `network-type=1` | `softmax`（导出时追加），nvinfer 内置分类解析；`labels.txt` 为一行、以 `;` 分隔 | 二级已实现；整图分类预留 |
+| classify | 父类别框上的属性（二级，§12）；多头时每个头一个属性（§12.1） | 按类别分目录的裁剪；多头（torchvision 后端）为裁剪加各头取值的 `labels.json` | accuracy、宏平均与每类 P/R（多头按头） | `network-type=1` | `softmax`（导出时追加），每个头一个输出层，nvinfer 内置分类解析；`labels.txt` 每个输出层一行、以 `;` 分隔 | 二级与多头二级已实现；整图分类预留 |
 | segment | 多边形 | YOLO 分割格式 | 框与掩码 mAP | `network-type=3` | 实例掩码，需要配套解析插件 | 预留 |
 | obb、pose 等 | 旋转框、关键点 | 后端对应格式 | 后端对应指标 | 视解析插件 | 视解析插件 | 不在计划内 |
 
@@ -281,7 +282,7 @@ data:
 - **数据**：二级模型复用父模型的来源，用 `train update <二级模型> source add <来源>` 加入（来源必须已为它的 `cascade.classes` 标注，即先加入父模型）；它的属性随之出现在父模型的属性文件中（§5.2）。X-AnyLabeling 的形状属性让一次标注同时得到一级框与二级标签；`prepare` 从父类别框裁剪出样本，划分沿用这些框所在图片的采集组，两级模型的测试集来自同一批图片。没有该属性的框、属性值在 `ignore_classes` 中的框、小于 `min_size` 的框不收入，在报告中按原因计数；其他属性值是错误。类别依赖（§15.1）检查的是来源中有 `cascade.classes`。训练划分中没有样本的类别报错：它无法学习。
 - **裁剪与现场一致**：二级 nvinfer（`process-mode=2`）把检测框原样缩放到网络输入，不保持宽高比、不外扩。训练样本按同样的方式生成（拉伸到 `input`，写成 PNG），所以不提供外扩（`padding`）；nvinfer 配置用 `maintain-aspect-ratio=0`，`input-object-min-width/height` 与 `min_size` 一致。后端评估时的“缩放 + 中心裁剪”对正方形样本不起作用。
 - **评估**：在真实框的裁剪上评估二级模型本身。类别常常极不均衡（“遮挡=是”只占百分之几），全猜多数类也有很高的 accuracy，所以指标是 accuracy、各类 recall 的平均（`recall`）与各类 precision 的平均（`precision`），每类给出 recall 与 precision，骨架的退化门槛比较 `recall`。训练时也按验证划分上的 `recall` 选择 `best.pt` 并判断早停（Ultralytics 默认按 top-1/top-5 的平均，二分类时就是 accuracy，会保留少数类召回差的检查点、过早停止），`results.csv` 中为 `metrics/recall_mean`。端到端评估（一级检测框 → 二级分类）以后按需要增加。
-- **阈值**：nvinfer 只在最高类别的 softmax 概率不低于 `classifier-threshold` 时给目标分类结果，低于时目标没有结果，而后端的评估只看最高类别。所以评估另在测试划分的每个裁剪上做原生推理，从 1/类别数（二分类为 0.5）到 0.95 每隔 0.05 扫描阈值：每行给出得到类别的裁剪比例（labeled）、宏平均 recall 与 precision、每类 recall/precision（没有得到类别的裁剪对 recall 算未召回，不计入 precision；该类一个也没有得到时 precision 为 `-`）。扫描写入 `metrics.json` 的 `thresholds` 并打印；最低一行与不设阈值等效，和总体指标一致。发布把扫描记入 `release.json`，并对每个 nvinfer 配置报告其 `classifier-threshold` 那一行（不在扫描的步长上时提示查看 `release.json`）。阈值由人按这张表在 nvinfer 配置中调整：提高阈值换来少数类更高的 precision、更低的 recall 与更多没有结果的目标。早于扫描的评估结果在发布时重新评估一次。
+- **阈值**：nvinfer 只在最高类别的 softmax 概率严格大于 `classifier-threshold` 时给目标分类结果（`parseAttributesFromSoftmaxLayers`），否则目标没有结果，而后端的评估只看最高类别。所以评估另在测试划分的每个裁剪上做原生推理，从 1/类别数（二分类为 0.5）到 0.95 每隔 0.05 扫描阈值：每行给出得到类别的裁剪比例（labeled）、宏平均 recall 与 precision、每类 recall/precision（没有得到类别的裁剪对 recall 算未召回，不计入 precision；该类一个也没有得到时 precision 为 `-`）。扫描写入 `metrics.json` 的 `thresholds` 并打印；与 nvinfer 相同，概率严格大于阈值才得到类别，所以最低一行（1/类别数）只比不设阈值少了恰好等于它的裁剪，和总体指标几乎一致。发布把扫描记入 `release.json`，并对每个 nvinfer 配置报告其 `classifier-threshold` 那一行（不在扫描的步长上时提示查看 `release.json`）。阈值由人按这张表在 nvinfer 配置中调整：提高阈值换来少数类更高的 precision、更低的 recall 与更多没有结果的目标。早于扫描的评估结果在发布时重新评估一次。
 - **导出**：Ultralytics 的分类头输出 logits（softmax 只在它的 Python 预测器中做），而 nvinfer 内置的分类解析把输出当作概率与 `classifier-threshold` 比较，所以导出时追加 Softmax，输出为 `[batch, 类别数]`。一致性验证在测试划分的裁剪上比较概率。
 - **部署契约**：二级模型的 nvinfer 配置使用 `network-type=1`、`process-mode=2`，`operate-on-gie-id` 等于父模型配置的 `gie-unique-id`，`operate-on-class-ids` 由 `cascade.classes` 按父模型发布的 `classes` 换算出类别号。打包与发布时校验：父模型重新发布并改变了类别号时，二级模型的配置在打包前失败，而不是在现场作用于错误的类别。
 - 应用配置的 `inference` 链按顺序串接一级与二级模型（已支持），二级结果在检测消息对象的 `classes[]` 中。
@@ -289,6 +290,48 @@ data:
 - **父类别改名与合并**：`train update <父模型> rename` 与 `retire --into` 同时改写触发它的二级模型的 `cascade.classes`（只改那一项，注释与其他字段不变）；只 `retire` 时拒绝，先由人调整二级模型。父模型重新发布后类别号可能变化，二级模型 nvinfer 配置中的 `operate-on-class-ids` 由人对照，打包时的级联校验发现不符。
 - **修改二级模型的类别**：`train update <二级模型> add|rename|retire` 改的是属性值，改写来源中框上的取值，来源的类别不变（§15.3）。
 - **尚未实现**：整图分类。
+
+### 12.1 多头二级分类
+
+一个二级模型可以声明多个属性，每个属性是一个**头**：一次推理同时给出遮挡、脏污、破损、歪斜等属性，而不是每个属性一个模型；某个属性为“未知”的框只屏蔽这个头，仍然训练其他头。`train init <id> --task classify --parent <父模型> --parent-class <父类别>… --head <属性>=<取值>,<取值>… [--head …] [--ignore-class 未知]` 生成骨架：
+
+```yaml
+task: classify
+cascade:
+  parent: road-assets
+  classes: [防撞桶]                  # 一个资产族的父类别：每个头都适用于它们
+heads:                              # 顺序即导出的输出层与 labels.txt 的行序
+  - attribute: 破损
+    classes: [否, 是]               # 顺序即取值号
+    ignore_classes: [未知]          # 只屏蔽这个头
+    class_weights: balanced         # 可选，同 train.class_weights
+  - attribute: 数量
+    classes: [一个, 两个, 三个, 其它]
+    ignore_classes: [未知]
+input: {width: 128, height: 128}
+output_layout: softmax              # 每个头一个 softmax 输出层
+data:
+  sources: [road-assets]
+  from_parent: {min_size: 16}       # 没有 attribute
+train:
+  backend: torchvision
+  weights: resnet18-f37072fd.pth
+evaluate:
+  gate:
+    min: {破损.recall: 0.6}          # <属性>.<指标> 只检查这个头
+    regression: {metric: recall, max_drop: 0.01}   # 不带前缀：每个头分别检查
+```
+
+- **写法**：有 `heads` 时不写顶层 `classes`、`data.from_parent.attribute`、`data.ignore_classes` 与 `train.class_weights`（写了是规格错误）。属性名不能含 `.` 与 `=`（它们分隔头的指标名与展开的类别名）。单属性模型的写法与行为不变；增删、调换头或改取值顺序是不兼容的变更，要重新训练发布（打包校验对照发布记录的 `heads`）。
+- **一个模型对应一个资产族**：nvinfer 内置的分类解析对每个目标输出**全部**输出层，所以一个模型的每个头都应适用于它的全部 `cascade.classes`。把几个族的头放进一个模型，标志牌目标也会得到“数量”的结果，只能用自定义解析插件或让每个消费者过滤；按族分开时每个族一个小 engine，每个目标只经过本族的 engine，总计算量相当。代价是族之间不共享骨干（样本很少的族只靠预训练权重与本族数据）。
+- **样本与屏蔽**：样本仍是父类别框的裁剪（拉伸到 `input`、不外扩）。每个头取框上它的属性：取值缺失或在这个头的 `ignore_classes` 中时这个头被屏蔽（取值号记为空），其他头照常训练；全部头都被屏蔽的框不收入；取值既不是这个头的取值也不在忽略值中是错误。manifest 的对象是 `{values, box, parent, difficult}`，清单另记各头的属性、取值与忽略值（类别权重不进入数据集）；单属性模型的清单格式不变，已有数据集的标识不变。
+- **展开的类别名**：多头模型的“类别”是按头展开的“属性=取值”（例如 `破损=是`）：`prepare` 的报告按它给出每个划分的计数（每个头只计有取值的裁剪），屏蔽按头与原因计数，测试划分缺少的取值给出警告，训练划分缺少的取值报错；数据集、run 与发布记录用它判断类别是否相同；服务的 `models.lock.json` 也按它锁定（§15.1）。
+- **后端**：`torchvision`，ImageNet 预训练骨干（`resnet18/34/50`、`mobilenet_v3_large/small`、`efficientnet_b0`、`convnext_tiny`、`regnet_y_800mf`）加 dropout 与每个头一个线性层。Ultralytics 的分类是单标签（按类别分目录的数据集、一个分类头、一个 softmax），多头需要的数据集、头、损失、验证与导出都要替换，等于重写且依赖它的内部结构，所以不在它上面扩展。`train.weights` 是 `pretrained/` 中 torchvision 的权重文件名（文件名含 torch.hub 校验的哈希前缀），不在时从 torchvision 的固定地址下载并校验；也可以是 `run:<run>`（骨干与属性、取值都相同的头继承）。`train.options` 只接受后端认识的参数：`epochs`、`batch`、`patience`、`lr`、`weight_decay`、`dropout`、`workers`、`seed`、`amp`、增强 `scale`（随机裁取的最小面积）、`fliplr`、`jitter`，以及 `device`；`imgsz` 只能等于 `input`。ImageNet 的均值方差归一化在模型内，nvinfer 配置仍是 `net-scale-factor=1/255`。
+- **训练**：每个头的交叉熵只算这个头有取值的样本、按头的类别权重加权，对一批中有样本的头取平均；AdamW 与余弦学习率；按验证划分上各头宏平均 recall 的平均选择 `best.pt` 并判断早停，`results.csv` 记录每个头的 recall；`last.pt` 含优化器与进度，`--resume` 从它继续。多卡时只用第一张（模型小，不做数据并行）。
+- **评估**：每个头给出 accuracy、宏平均 recall/precision 与每个取值的 P/R，总体指标命名为 `<属性>.<指标>`；阈值扫描每个头一份（`thresholds` 为 `{属性: 扫描}`）。`train eval --errors` 每个（裁剪, 头）的错分是一项，带 `attribute`，复核写回这个属性；`train publish` 不给 run 时列出每个头的 recall。
+- **导出与部署**：ONNX 输入 `input`，输出 `output_0 … output_{N-1}`，每个是 `[batch, 该头取值数]` 的 softmax，顺序即头的顺序；`labels.txt` 每个头一行。一致性验证逐个输出层比较。nvinfer 配置与单属性二级模型相同（`network-type=1`、`process-mode=2`、级联键），内置分类解析逐个输出层取最高概率，输出层序号即 `NvDsLabelInfo.label_id`，在检测消息 `classes[]` 中是 `attribute_id`（[framework.md](framework.md) §7）；消费者用 `component_id` 与 `attribute_id` 对照模型 `release.json` 的 `heads` 得到属性名。输出层的顺序取自 TensorRT engine 的 IO 顺序，也就是 ONNX 输出的顺序（DeepStream 7.1 / TensorRT 10 在 x86 上用 trtexec 核对过；Jetson 上要在目标机核对）。
+- **按头的阈值**：`classifier-threshold` 只有一个，对每个输出层分别生效：一个头的最高概率没有大于它，只是这个头没有结果，其他头照常输出。所以全局阈值设得低一些（取值多的头最高概率本来就低，例如 4 个取值的头取 0.25 以下才总有结果），按头的取舍由使用结果的服务按 `confidence` 决定，依据是 `release.json` 中每个头的阈值扫描；不把阈值折进导出的模型（调一次阈值就要换 ONNX、重建 engine，概率也不再是模型的输出）。发布对每个 nvinfer 配置报告阈值在每个头上的那一行。
+- **修改取值**：`train update <id> add|rename|retire <取值> --head <属性>` 改这个头的取值，改写来源中 `cascade.classes` 框上的属性（§15.3）。
 
 ## 13. 只更新模型
 
@@ -313,6 +356,7 @@ INT8：`prepare` 可从训练划分抽取校准图像，发布时生成校准缓
 | 8 | INT8 校准、数据闭环 | 预留 |
 | 9 | 修改已有模型的类别：类别依赖、`train update`、按类别预标注（§15） | 已实现 |
 | 10 | 错误复核：检测的 `--errors`、按项决定的复核集与查看器、预标注提议改用查看器（§16） | 已实现 |
+| 11 | 多头二级分类：`heads`、torchvision 后端、按头的指标与门槛、多输出层导出与打包校验（§12.1） | 已实现 |
 
 ## 15. 修改类别
 
@@ -332,7 +376,7 @@ INT8：`prepare` 可从训练划分抽取校准图像，发布时生成校准缓
 - **不另设锁文件。** 来源的类别只经 `train update` 改变，它知道共用这些来源的全部模型，影响在修改时处理（§15.3）：改名一起改、冲突的合并拒绝、其他模型的数据变化在输出中说明。另一个模型给共用来源新增的类别对本模型只是读取时忽略的类别，不需要确认。
 - **二级模型** 的 `cascade.classes` 按名称引用父类别（§12），打包时按父模型的类别换算编号；父模型改名或删除了被引用的类别时打包失败。
 
-**模型 → 服务。** 服务记录确认时模型的类别列表（`services/<服务>/models.lock.json`，有序，顺序即类别号），与 `release.json` 的类别不同时打包校验失败，人看过差异后用 `framework/deploy/dsf-deploy.py lock-models <服务> [<模型>…]` 重新确认。不另设版本号：服务关心的就是类别名与顺序本身，只要列表没变（包括改了又改回），服务什么都不用做。
+**模型 → 服务。** 服务记录确认时模型的类别列表（`services/<服务>/models.lock.json`，有序，顺序即类别号），与 `release.json` 的类别不同时打包校验失败，人看过差异后用 `framework/deploy/dsf-deploy.py lock-models <服务> [<模型>…]` 重新确认。不另设版本号：服务关心的就是类别名与顺序本身，只要列表没变（包括改了又改回），服务什么都不用做。多头二级模型（§12.1）的列表按头展开为“属性=取值”，顺序即输出层与取值号：增删、调换头或取值都在差异中可见。
 - **谁解释类别，谁锁定。** 依赖是语义上的，不看服务在哪里加载模型：后处理、告警、按类别过滤或按类别号写规则的服务，即使只从消息中拿到检测结果，也锁定它依赖的模型；新增类别时打包失败，提醒它补上对新类别的处理。只加载模型推理、把类别原样透传的服务不锁定：它与模型的兼容由模型校验保证（`labels.txt`、`num-detected-classes`，§10），锁定它只会让确认落在不需要看差异的地方。
 - **报差异，不只报不一致。** 按名称与位置打印差异（新增、删除、第 n 类由 A 改为 B），人据此判断服务是否需要修改。锁文件由工具写入，不手改；没有 `models.lock.json` 的服务不检查。
 
@@ -359,9 +403,9 @@ INT8：`prepare` 可从训练划分抽取校准图像，发布时生成校准缓
 | `rename <旧> <新>` | 原位改名 | 改写标注中的名称（`checked` 不变），来源类别改名 | **自动修复**：依赖这些来源且含旧名称的模型同样改名；不含的模型类别不受影响；以本模型为父的二级模型改写 `cascade.classes`；所有改了名的模型的服务需要确认 |
 | `retire <名称>` | 从 `classes` 删除；后面的类别号前移 | 不变：其他模型可能还在用这个类别，本模型读取时忽略它 | 二级模型引用了它时**拒绝**，提示先调整二级模型；服务需要确认 |
 | `retire <A> --into <B>` | 删除 A（合并进 B） | 改写标注中的 A 为 B（`checked` 不变），来源类别删除 A | 依赖这些来源的其他模型仍把 A 当作独立类别时**拒绝**，提示对那个模型先做同样的合并，或改为只 `retire`；有 B 没有 A 的模型，它的 B 从此包含原来的 A 框（同名类别含义相同，合并就是说 A 是 B），输出中说明；二级模型的 `cascade.classes` 中的 A 改为 B（已有 B 时只留一个） |
-| 二级模型 `add <值> [--from <值A>]` | 追加在 `classes` 末尾；值在 `ignore_classes` 中时移出（那些框从此收入） | `--from`：触发类别框上的 A 被删去，这些框成为没有取值、不进入它的数据集；`train prelabel <二级模型>` 用当前模型提议取值，人在复核集中把该改的改成新值（§5.4）。图片的 `checked` 不变，父模型照常使用它们 | 服务需要确认 |
-| 二级模型 `rename <旧> <新>` | 原位改名 | 改写全部框上的属性取值（同一来源中同名属性含义相同） | 另一个二级模型在这些来源上也读这个属性时**拒绝**（两边的取值要一起改）；服务需要确认 |
-| 二级模型 `retire <值> [--into <值B>]` | 删除，后面的类别号前移（至少留两个类别） | 只 `retire`：取值留在标注中，值记入 `data.ignore_classes`；`--into`：取值改为 B | 同上 |
+| 二级模型 `add <值> [--from <值A>]` | 追加在 `classes` 末尾；值在 `ignore_classes` 中时移出（那些框从此收入）。多头模型加 `--head <属性>`，改这个头 | `--from`：触发类别框上的 A 被删去，这些框成为没有取值、不进入它的数据集；`train prelabel <二级模型>` 用当前模型提议取值，人在复核集中把该改的改成新值（§5.4）。图片的 `checked` 不变，父模型照常使用它们 | 服务需要确认 |
+| 二级模型 `rename <旧> <新>` | 原位改名 | 改写 `cascade.classes` 框上的属性取值（其他类别上的同名属性是另一个属性，不动） | 另一个二级模型在共有的来源中、在重叠的父类别上也读这个属性时**拒绝**（两边的取值要一起改）；服务需要确认 |
+| 二级模型 `retire <值> [--into <值B>]` | 删除，后面的类别号前移（至少留两个类别） | 只 `retire`：取值留在标注中，值记入忽略值（多头模型是这个头的 `ignore_classes`）；`--into`：`cascade.classes` 框上的取值改为 B | 同上 |
 | （不带操作） | 列出类别、各来源的图片数与复核进度，以及模型的类别不在来源中的问题 | — | — |
 
 - 删除会改变后面每个类别的编号。这是安全的：二级模型的 `operate-on-class-ids` 在打包时按名称换算（§12），类别列表变了，服务必须重新确认。前提是下游按名称（检测消息的 `label`）而不是按编号识别类别；确认时检查这一点。
@@ -426,7 +470,7 @@ train run road-assets && train publish road-assets <run>
 
 `--split` 可以重复，默认 `test`。在训练镜像中用后端原生推理（设备的选取与评估相同，§7），按任务把预测与标注配对，没有配上的就是一项错误：
 
-- **二级分类**：父类别框的裁剪（与数据集相同的裁剪规则，§12）上最高类别与标注的取值不同，为一项**错分**（`class`），记录标注的取值、预测的取值与置信度。
+- **二级分类**：父类别框的裁剪（与数据集相同的裁剪规则，§12）上最高类别与标注的取值不同，为一项**错分**（`class`），记录标注的取值、预测的取值与置信度。多头模型每个有取值的头分别比较，每项带 `attribute`（§12.1）。
 - **检测**：预测按类别分别做 NMS，与评估和现场相同（nvinfer 的 `cluster-mode=2` 按类别聚类；导出的每个候选只带最高类别，但相邻的候选可以在同一个目标上胜出不同类别，现场就成了两个目标）。所以不能用类别无关的 NMS（预标注那样只留一个框）：它会藏起这种重复。在每张图片上：
   1. **候选组**：置信度不低于 `--conf`（默认 0.25，与预标注相同）的预测按置信度从高到低，与某组最高的框 IoU ≥ 0.5 的并入该组，代表模型在同一个目标上给出的几个类别；组内每个类别只保留置信度最高的一个（后端按类别 NMS 的阈值高于 0.5，同一类别仍可能留下重叠的框），按置信度排列，组的框取最高一个的框。只有一个类别的组就是一个预测。
   2. **配对**：组按最高置信度从高到低，配给与组内任一框 IoU 最大、还没有配对且 IoU ≥ 0.5 的标注框：

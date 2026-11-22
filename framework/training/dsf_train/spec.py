@@ -121,6 +121,64 @@ export:
   dynamic: false
   simplify: true
 """
+# 多头二级分类（docs/training.md §12.1）：每个头一个属性。类别权重写在头上，取值同 train.class_weights。
+HEADS_SKELETON = """# {model_id}：{display_name}。多头二级分类模型规格，人工维护；训练、发布与打包都从这里读取。
+# 发布事实（产物、来源、指标）由发布工具写进 release.json，不手改。见 docs/training.md §12.1。
+schema: 1
+id: {model_id}
+display_name: {display_name}
+task: classify
+
+# 作用于父模型检测到的这些类别的目标（nvinfer process-mode=2），每个头都适用于它们。按名称写，打包时换算成
+# 父模型的类别号，与 nvinfer 配置的 operate-on-class-ids 对照。
+cascade:
+  parent: {parent}
+  classes:
+{parent_classes}
+# 每个头是父类别框上的一个属性：classes 是它的取值（顺序即取值号），ignore_classes 是只屏蔽这个头的取值
+# （例如“未知”：框仍训练其他头），class_weights（可选）是 balanced 或 {{取值: 权重}}。头的顺序即导出的输出层与
+# labels.txt 的行序；增删、调换头要重新训练发布。取值用 train update {model_id} add|rename|retire … --head <属性> 修改。
+heads:
+{heads}
+# 部署契约：网络输入（正方形；目标框拉伸到这个尺寸，不保持宽高比）与输出布局（每个头一个 softmax 输出层）。
+input: {{width: 128, height: 128}}
+output_layout: softmax
+
+# 数据集：样本是来源中父类别框的裁剪，每个头取框上它的属性。来源通常与父模型相同，划分沿用图片的采集组。
+# 不外扩：二级 nvinfer 裁剪的就是检测框本身，训练样本与现场一致。
+data:
+  sources: []
+  from_parent:
+    min_size: 16
+  split:
+    val: 0.15
+    test: 0.15
+    seed: 42
+
+# 训练：torchvision 骨干加每个头一个线性层。weights 是 pretrained/ 中 torchvision 的 ImageNet 权重文件，
+# 不在时从固定地址下载并校验文件名中的哈希。
+train:
+  backend: torchvision
+  weights: resnet18-f37072fd.pth
+  options:
+    epochs: 60
+    batch: 64
+    patience: 15
+
+# 不带前缀的指标表示每个头分别检查；<属性>.<指标> 只检查这个头。recall 是各取值召回率的平均。
+evaluate:
+  gate:
+    min: {{}}
+    regression: {{metric: recall, max_drop: 0.01}}
+
+export:
+  format: onnx
+  opset: 17
+  batch: 1
+  dynamic: false
+  simplify: true
+"""
+HEAD_KEYS = ("attribute", "classes", "ignore_classes", "class_weights")
 FROM_PARENT_KEYS = ("attribute", "min_size")
 # evaluate.slices 支持的分片：source 按来源（图片级的子集）。按形状属性的分片是目标级的子集，尚未实现。
 SLICES = ("source",)
@@ -136,6 +194,11 @@ def load_all(repo: Path) -> dict[str, dict]:
     for directory in sorted(p for p in root.iterdir() if (p / models.SPEC).is_file()) if root.is_dir() else []:
         found[directory.name] = load(repo, directory.name)
     return found
+
+
+def classes(spec: dict) -> list[str]:
+    """数据集、run 与发布记录比较的类别：检测与单属性模型的 classes，多头模型按头展开的“属性=取值”。"""
+    return models.contract_classes(spec)
 
 
 def path(repo: Path, model_id: str) -> Path:
@@ -170,8 +233,8 @@ def _check_training(spec: dict) -> list[str]:
         problems.append(str(error))
         task = None
     if task is not None:
-        problems += _check_train(spec.get("train"), task.NAME, spec.get("classes")) \
-            + _check_evaluate(spec.get("evaluate"), task)
+        problems += _check_train(spec.get("train"), task.NAME, spec.get("classes"), "heads" in spec) \
+            + _check_evaluate(spec.get("evaluate"), task, spec)
     problems += _check_export(spec.get("export"))
     data = spec.get("data")
     if not isinstance(data, dict):
@@ -186,7 +249,10 @@ def _check_training(spec: dict) -> list[str]:
     if not isinstance(sources, list) or not all(isinstance(s, str) and s for s in sources):
         problems.append("data.sources must be a list of source names")
     ignore = data.get("ignore_classes", [])
-    if not isinstance(ignore, list) or set(ignore) & set(spec["classes"]):
+    if "heads" in spec:
+        if "ignore_classes" in data:
+            problems.append("data.ignore_classes is per head in a multi-head model: heads[].ignore_classes")
+    elif not isinstance(ignore, list) or set(ignore) & set(spec["classes"]):
         problems.append("data.ignore_classes must be a list of names that are not classes")
     split = data.get("split")
     if not isinstance(split, dict) or not isinstance(split.get("seed"), int):
@@ -216,8 +282,16 @@ def _check_classify(spec: dict, data: dict) -> list[str]:
         if unknown:
             problems.append(f"cascade: unknown keys {', '.join(unknown)}")
     settings = data.get("from_parent")
-    if not isinstance(settings, dict) or not isinstance(settings.get("attribute"), str) or \
-            not settings["attribute"]:
+    multihead = "heads" in spec
+    if multihead:
+        problems += _check_heads(spec)
+        if isinstance(settings, dict) and "attribute" in settings:
+            problems.append("data.from_parent.attribute is for one-attribute models; a multi-head model names "
+                            "its attributes in heads")
+    if not isinstance(settings, dict):
+        problems.append("data.from_parent must be a mapping: {min_size: <pixels>}" if multihead else
+                        "data.from_parent.attribute must name the box attribute whose values are the classes")
+    elif not multihead and (not isinstance(settings.get("attribute"), str) or not settings["attribute"]):
         problems.append("data.from_parent.attribute must name the box attribute whose values are the classes")
     else:
         if "min_size" in settings and not (_integer(settings["min_size"]) and settings["min_size"] >= 1):
@@ -230,6 +304,29 @@ def _check_classify(spec: dict, data: dict) -> list[str]:
             problems.append(f"data.from_parent: unknown keys {', '.join(unknown)}")
     if spec["input"]["width"] != spec["input"]["height"]:
         problems.append("input of a classify model must be square (the backend trains square inputs)")
+    return problems
+
+
+def _check_heads(spec: dict) -> list[str]:
+    """多头的训练字段（属性与取值已由部署契约检查）：忽略值不与取值重叠，类别权重，名称中不含分隔符。"""
+    problems = []
+    for index, item in enumerate(spec["heads"]):
+        attribute = item.get("attribute")
+        where = f"heads[{index}] ({attribute})"
+        if isinstance(attribute, str) and (tasks.classify.METRIC_SEPARATOR in attribute or
+                                           tasks.classify.VALUE_SEPARATOR in attribute):
+            problems.append(f"{where}: an attribute name cannot contain {tasks.classify.METRIC_SEPARATOR!r} or "
+                            f"{tasks.classify.VALUE_SEPARATOR!r} (they separate head metrics and values)")
+        ignore = item.get("ignore_classes", [])
+        if not isinstance(ignore, list) or not all(isinstance(v, str) and v for v in ignore) or \
+                set(ignore) & set(item.get("classes") or []):
+            problems.append(f"{where}: ignore_classes must be a list of values that are not classes")
+        if item.get("class_weights") is not None:
+            problems += [f"{where}: {problem}" for problem in
+                         _check_class_weights(item["class_weights"], "classify", item.get("classes"))]
+        unknown = sorted(set(item) - set(HEAD_KEYS))
+        if unknown:
+            problems.append(f"{where}: unknown keys {', '.join(unknown)}")
     return problems
 
 
@@ -252,7 +349,7 @@ def _check_parent(repo: Path, spec: dict) -> list[str]:
     return []
 
 
-def _check_train(train: object, task: str, classes: object = None) -> list[str]:
+def _check_train(train: object, task: str, classes: object = None, multihead: bool = False) -> list[str]:
     if not isinstance(train, dict):
         return ["train must be a mapping"]
     try:
@@ -260,6 +357,14 @@ def _check_train(train: object, task: str, classes: object = None) -> list[str]:
     except TrainError as error:
         return [str(error)]
     problems = []
+    if multihead and not getattr(backend, "HEADS", False):
+        heads_backends = ", ".join(sorted(name for name, b in backends.BACKENDS.items() if getattr(b, "HEADS", False)))
+        problems.append(f"train.backend {backend.NAME} trains one attribute per model; a model with heads needs "
+                        f"one of: {heads_backends}")
+    elif not multihead and getattr(backend, "HEADS", False) and task == "classify":
+        problems.append(f"train.backend {backend.NAME} trains multi-head models: give heads, or use another backend")
+    if multihead and train.get("class_weights") is not None:
+        problems.append("train.class_weights is per head in a multi-head model: heads[].class_weights")
     weights = train.get("weights")
     if not isinstance(weights, str) or not weights:
         problems.append("train.weights must name the starting weights (a pretrained file name, run:<run> "
@@ -269,7 +374,7 @@ def _check_train(train: object, task: str, classes: object = None) -> list[str]:
         problems.append("train.options must be a mapping")
     else:
         problems += [f"train.options: {problem}" for problem in backend.check_options(options)]
-    if train.get("class_weights") is not None:
+    if train.get("class_weights") is not None and not multihead:
         problems += _check_class_weights(train["class_weights"], task, classes)
     return problems
 
@@ -289,27 +394,28 @@ def _check_class_weights(value: object, task: str, classes: object) -> list[str]
     return problems
 
 
-def _check_evaluate(evaluate: object, task) -> list[str]:
+def _check_evaluate(evaluate: object, task, spec: dict | None = None) -> list[str]:
     """发布门槛只能引用任务定义的指标：写错名称时在训练前报告，而不是到发布时才发现门槛从未生效。"""
     if evaluate is None:
         return []
     gate = evaluate.get("gate", {}) if isinstance(evaluate, dict) else None
     if not isinstance(gate, dict):
         return ["evaluate.gate must be a mapping"]
-    known = ", ".join(task.METRICS)
+    names = task.metric_names(spec) if spec is not None and hasattr(task, "metric_names") else task.METRICS
+    known = ", ".join(names)
     problems = []
     minimum = gate.get("min") or {}
     if not isinstance(minimum, dict):
         problems.append("evaluate.gate.min must map metric names to lower bounds")
     else:
         for name, value in minimum.items():
-            if name not in task.METRICS:
+            if name not in names:
                 problems.append(f"evaluate.gate.min: unknown metric {name!r} (task {task.NAME}: {known})")
             elif not _number(value):
                 problems.append(f"evaluate.gate.min.{name} must be a number")
     regression = gate.get("regression")
     if regression is not None:
-        if not isinstance(regression, dict) or regression.get("metric") not in task.METRICS or \
+        if not isinstance(regression, dict) or regression.get("metric") not in names or \
                 not _number(regression.get("max_drop")) or regression["max_drop"] < 0:
             problems.append(f"evaluate.gate.regression must be {{metric: <{known}>, max_drop: <number >= 0>}}")
     slices = evaluate.get("slices", [])
@@ -449,6 +555,54 @@ def write_cascade_classes(repo: Path, model_id: str, mapping: dict[str, str]) ->
     return expected
 
 
+def write_head_list(repo: Path, model_id: str, attribute: str, key: str, names: list[str]) -> None:
+    """改写多头模型中一个头的 classes 或 ignore_classes，写成一行流式列表；其余文本不变。头按 `- attribute: <属性>`
+    所在的块找到，键不存在时（ignore_classes）在 classes 之后插入一行。改写后重新读取，除这一项外与原来完全相同
+    才写入，否则请人手改。"""
+    from dsf import yamlio
+    spec_path = path(repo, model_id)
+    text = spec_path.read_text(encoding="utf-8")
+    document = yamlio.load(text)
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if re.match(r"heads\s*:\s*(#.*)?$", line)), None)
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].strip() and lines[i][0] not in " \t#"),
+               len(lines)) if start is not None else None
+    begin = None
+    if start is not None:
+        for i in range(start + 1, end):
+            match = re.match(r"(\s*)-\s+attribute\s*:\s*(.*?)\s*(#.*)?$", lines[i].rstrip("\n"))
+            if match and match.group(2) and yamlio.load(match.group(2)) == attribute:
+                begin, indent = i, match.group(1) + "  "
+                break
+    if begin is None:
+        raise TrainError(f"{spec_path}: no head {attribute} found as `- attribute: {attribute}`; edit it by hand")
+    stop = next((i for i in range(begin + 1, end) if re.match(r"\s*-\s", lines[i])
+                 and len(lines[i]) - len(lines[i].lstrip()) <= len(indent) - 2), end)
+    at = next((i for i in range(begin, stop) if re.match(rf"\s*(-\s+)?{key}\s*:", lines[i])), None)
+    flow = "[" + ", ".join(_scalar(name) for name in names) + "]"
+    if at is not None:
+        if not lines[at].split("#", 1)[0].split(":", 1)[1].strip():
+            raise TrainError(f"{spec_path}: heads {attribute} {key} is a block list; edit it by hand")
+        comment = re.search(r"\s+#.*$", lines[at].rstrip("\n"))
+        lines[at] = f"{indent}{key}: {flow}{comment.group(0) if comment else ''}\n"
+    else:
+        after = next((i for i in range(begin, stop) if re.match(r"\s*(-\s+)?classes\s*:", lines[i])), begin)
+        lines.insert(after + 1, f"{indent}{key}: {flow}\n")
+    new_text = "".join(lines)
+    try:
+        written = yamlio.load(new_text)
+    except Exception:
+        written = None
+    wanted = {**document, "heads": [{**item, key: list(names)} if item.get("attribute") == attribute else item
+                                    for item in document["heads"]]}
+    if written != wanted:
+        raise TrainError(f"{spec_path}: rewriting heads {attribute} {key} did not give {names}; edit it by hand")
+    fd, name = paths.temporary_file(spec_path)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(new_text)
+    os.replace(name, spec_path)
+
+
 def write_sources(repo: Path, model_id: str, names: list[str]) -> None:
     """train update <id> source add|remove。"""
     write_data_list(repo, model_id, "sources", names)
@@ -491,8 +645,14 @@ def write_data_list(repo: Path, model_id: str, key: str, names: list[str]) -> No
 
 
 def skeleton(model_id: str, task: str, classes: list[str], display_name: str = "", parent: str = "",
-             parent_classes: list[str] | None = None, attribute: str = "") -> str:
+             parent_classes: list[str] | None = None, attribute: str = "",
+             heads: list[tuple[str, list[str]]] | None = None, ignore: list[str] | None = None) -> str:
     tasks.get(task)  # 尚未支持的任务在生成规格时就报告，而不是到训练时
+    if heads:
+        return _heads_skeleton(model_id, task, classes, display_name, parent, parent_classes, attribute, heads,
+                               ignore or [])
+    if ignore:
+        raise TrainError("--ignore-class goes with --head")
     if not classes or len(set(classes)) != len(classes) or not all(c.strip() for c in classes):
         raise TrainError("give at least one class, each once (--class or --classes-file)")
     lines = "".join(f"  - {_scalar(name)}\n" for name in classes)
@@ -507,6 +667,28 @@ def skeleton(model_id: str, task: str, classes: list[str], display_name: str = "
     return CLASSIFY_SKELETON.format(
         model_id=model_id, display_name=display_name or model_id, classes=lines, parent=_scalar(parent),
         parent_classes="".join(f"    - {_scalar(name)}\n" for name in parent_classes), attribute=_scalar(attribute))
+
+
+def _heads_skeleton(model_id: str, task: str, classes: list[str], display_name: str, parent: str,
+                    parent_classes: list[str] | None, attribute: str, heads: list[tuple[str, list[str]]],
+                    ignore: list[str]) -> str:
+    if task != "classify" or classes or attribute:
+        raise TrainError("--head is for --task classify and replaces --class and --attribute")
+    if not parent or not parent_classes:
+        raise TrainError("a multi-head model is a second-stage model: give --parent <model> and --parent-class "
+                         "<class> (repeat)")
+    if len({name for name, _ in heads}) != len(heads):
+        raise TrainError("each --head names another attribute")
+    blocks = []
+    for name, values in heads:
+        if len(values) < 2 or len(set(values)) != len(values) or not all(v.strip() for v in values):
+            raise TrainError(f"--head {name}: give at least two values, each once (--head <attribute>=<v1>,<v2>…)")
+        kept = [value for value in ignore if value not in values]
+        blocks.append(f"  - attribute: {_scalar(name)}\n    classes: [{', '.join(_scalar(v) for v in values)}]\n"
+                      f"    ignore_classes: [{', '.join(_scalar(v) for v in kept)}]\n")
+    return HEADS_SKELETON.format(
+        model_id=model_id, display_name=display_name or model_id, parent=_scalar(parent),
+        parent_classes="".join(f"    - {_scalar(name)}\n" for name in parent_classes), heads="".join(blocks))
 
 
 def _scalar(value: str) -> str:

@@ -9,8 +9,8 @@
   attribute_batches  二级模型的预标注：模型、权重、阈值、属性、时间、直接写入的图片数
 它不影响收录。
 
-二级模型（cascade）的标签是父类别框上的属性，它的预标注（prelabel_attribute）只填框上没有取值的属性，
-框与人给过的取值不动：
+二级模型（cascade）的标签是父类别框上的属性，它的预标注（prelabel_attribute）只填框上没有取值的属性（多头模型
+逐个头），框与人给过的取值不动：
 - 未勾选的图片直接写入来源：还没有人确认，与检测模型的预标注同一条规则。通常紧接在父模型的预标注之后运行，
   人在一遍中核对框与属性。
 - 已勾选的图片不写来源：人已经确认过，每个框作为一项提议进入按项决定的复核集（review.propose），人在
@@ -52,7 +52,7 @@ def _usable(classes: list[str], spec: dict, label: str | None) -> str:
     否则它的类别都要在规格中：新增类别之后，当前发布的模型仍可预标注旧类别。"""
     if label is not None:
         return "" if label in classes else f"it does not know {label}"
-    unknown = [name for name in classes if name not in spec["classes"]]
+    unknown = [name for name in classes if name not in models.contract_classes(spec)]
     return f"it has classes that {spec['id']}/model.yaml does not ({', '.join(unknown)})" if unknown else ""
 
 
@@ -148,10 +148,11 @@ def prelabel(repo: Path, root: Path, spec: dict, source: str, run: str | None, c
 
 def prelabel_attribute(repo: Path, root: Path, spec: dict, source: str, run: str | None, conf: float,
                        device: str | None = None) -> Result:
-    """二级模型：来源中没有 attribute 取值的父类别框（不小于 min_size）裁剪推理，最高类别的概率不低于 conf 时
-    填上取值，否则留空。未勾选的图片直接写入来源（选中时记下标注的 sha256，写入前比对：人在工具中保存过的
-    图片跳过）；已勾选图片上的框作为提议返回给 review.propose，来源不变。boxes 为填上取值的框数，written 为提议
-    涉及的图片数，direct 为直接写入的图片数。"""
+    """二级模型：来源中没有取值的父类别框（不小于 min_size）裁剪推理，最高类别的概率不低于 conf 时填上取值，
+    否则留空。多头模型逐个头处理：框上缺少哪些头的属性就填哪些，已有取值的头（包括“未知”）不动；所用模型
+    （发布或 run）不认识的头不填。未勾选的图片直接写入来源（选中时记下标注的 sha256，写入前比对：人在工具中
+    保存过的图片跳过）；已勾选图片上的每个（框, 头）作为提议返回给 review.propose，来源不变。boxes 为填上的
+    取值数，unsure 为留空的取值数，written 为提议涉及的图片数，direct 为直接写入的图片数。"""
     task = tasks.get(spec["task"])
     if source not in spec["data"]["sources"]:
         raise TrainError(f"{source} is not a source of {spec['id']}: train update {spec['id']} source add {source}")
@@ -161,11 +162,19 @@ def prelabel_attribute(repo: Path, root: Path, spec: dict, source: str, run: str
     images = sources.read_record(directory)["images"]
     best, model, record = weights(repo, root, spec, run)
     backend = backends.get(record["backend"]["name"], task.NAME)
-    settings = task.from_parent(spec)
-    attribute, min_size = settings["attribute"], settings.get("min_size", task.DEFAULT_MIN_SIZE)
+    min_size = task.from_parent(spec).get("min_size", task.DEFAULT_MIN_SIZE)
+    multihead = task.multihead(spec)
+    # 所用模型的头：(在模型输出中的序号, 属性, 取值)。单属性模型只有一个头，取值是 run 的类别。
+    if multihead:
+        wanted = {head["attribute"] for head in task.heads(spec)}
+        known = [(index, head["attribute"], head["classes"]) for index, head in enumerate(record.get("heads") or [])
+                 if head["attribute"] in wanted]
+    else:
+        known = [(0, task.from_parent(spec)["attribute"], record["classes"])]
+    attributes = [attribute for _, attribute, _ in known]
     parents = set(task.source_labels(spec))
     result = Result(model)
-    candidates = []  # (图片, 形状序号, 框, 父类别)
+    candidates = []  # (图片, 形状序号, 框, 父类别, 缺少取值的头在 known 中的序号)
     states = {}      # 图片 → (已勾选, 选中时标注的 sha256)
     for name in sorted(images):
         path = xanylabeling.annotation_path(directory / name)
@@ -178,7 +187,9 @@ def prelabel_attribute(repo: Path, root: Path, spec: dict, source: str, run: str
         for index, shape in enumerate(annotation.shapes):
             if shape.shape_type != task.SHAPE or shape.label not in parents:
                 continue
-            if shape.attributes.get(attribute) not in (None, ""):
+            missing = [number for number, attribute in enumerate(attributes)
+                       if shape.attributes.get(attribute) in (None, "")]
+            if not missing:
                 continue
             box, problem = detect.rectangle(shape, annotation)
             if problem:
@@ -186,36 +197,41 @@ def prelabel_attribute(repo: Path, root: Path, spec: dict, source: str, run: str
             elif min(box[2] - box[0], box[3] - box[1]) < min_size:
                 result.skipped[f"boxes smaller than {min_size} px (data.from_parent.min_size)"] += 1
             else:
-                candidates.append((name, index, box, shape.label))
+                candidates.append((name, index, box, shape.label, missing))
                 states.setdefault(name, (annotation.checked, paths.sha256(path)))
     if not candidates:
         return result
     width, height = spec["input"]["width"], spec["input"]["height"]
     with tempfile.TemporaryDirectory(prefix="prelabel-", dir=root) as temp:
         crops = []
-        for number, (name, _, box, _) in enumerate(candidates):
+        for number, (name, _, box, _, _) in enumerate(candidates):
             crops.append(Path(temp) / f"{number:06d}.png")
             media.crop(directory / name, box, width, height).save(crops[-1])
         predictions = list(backend.predict(task.NAME, best, crops, runs.inference_options(record["options"], device),
                                            0.0, root / paths.PRETRAINED, agnostic=False))
     by_image: dict[str, dict] = {}
-    for (name, index, box, parent), [prediction] in zip(candidates, predictions):
+    for (name, index, box, parent, missing), [prediction] in zip(candidates, predictions):
         if name not in by_image:
             document = json.loads(xanylabeling.annotation_path(directory / name).read_text(encoding="utf-8"))
             by_image[name] = {"source": source, "image": name, "document": document, "boxes": [], "filled": 0}
-        value = record["classes"][prediction["class"]] if prediction["score"] >= conf else None
-        if value is not None:
-            shape = by_image[name]["document"]["shapes"][index]
-            shape["attributes"] = {**(shape.get("attributes") or {}), attribute: value}
-            by_image[name]["filled"] += 1
-        by_image[name]["boxes"].append({"box": box, "parent": parent, "proposed": value,
-                                        "confidence": prediction["score"]})
+        outputs = prediction["heads"] if multihead else [prediction]
+        shape = by_image[name]["document"]["shapes"][index]
+        for number in missing:
+            output_index, attribute, values = known[number]
+            output = outputs[output_index]
+            value = values[output["class"]] if output["score"] >= conf else None
+            if value is not None:
+                shape["attributes"] = {**(shape.get("attributes") or {}), attribute: value}
+                by_image[name]["filled"] += 1
+            by_image[name]["boxes"].append({"box": box, "parent": parent, "proposed": value, "attribute": attribute,
+                                            "confidence": output["score"]})
     for name, entry in by_image.items():
         checked, digest = states[name]
         if checked:
-            # 已勾选：每个框是复核集中的一项提议（§16.5），模型没有把握时没有候选，人填或留空。
+            # 已勾选：每个（框, 头）是复核集中的一项提议（§16.5），模型没有把握时没有候选，人填或留空。
             result.proposals += [{"source": source, "image": name, "split": "-", "kind": "proposal",
                                   "score": round(box["confidence"], 4),
+                                  **({"attribute": box["attribute"]} if multihead else {}),
                                   "labeled": {"label": box["parent"], "box": box["box"], "value": None},
                                   "predicted": ([{"value": box["proposed"], "score": round(box["confidence"], 4)}]
                                                 if box["proposed"] is not None else [])}
@@ -233,7 +249,8 @@ def prelabel_attribute(repo: Path, root: Path, spec: dict, source: str, run: str
     if result.direct:
         log_path, log = _log(directory, source)
         log.setdefault("attribute_batches", []).append({"at": _now(), "model": spec["id"], **model, "conf": conf,
-                                                        "attribute": attribute, "images": result.direct})
+                                                        "attribute": attributes if multihead else attributes[0],
+                                                        "images": result.direct})
         paths.write_json(log_path, log)
     result.written = len({item["image"] for item in result.proposals})
     return result

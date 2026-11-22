@@ -55,7 +55,7 @@ def publish(repo: Path, root: Path, spec: dict, run: str, dataset_id: str | None
     run_dir, record = runs.load(root, spec["id"], run)
     if record["status"] != "completed":
         raise TrainError(f"run {run} is {record['status']}; only completed runs can be published")
-    if record["classes"] != spec["classes"]:
+    if record["classes"] != models.contract_classes(spec):
         raise TrainError(f"run {run} was trained with other classes than {spec['id']}/model.yaml has now")
     backend = backends.get(record["backend"]["name"], task.NAME)
     output_layout = spec["output_layout"]
@@ -86,7 +86,8 @@ def publish(repo: Path, root: Path, spec: dict, run: str, dataset_id: str | None
                        root / paths.PRETRAINED)
     except ValueError as error:
         raise TrainError(f"export failed: {error}") from error
-    (export_dir / LABELS).write_text(task.labels_text(spec["classes"]), encoding="utf-8")
+    labels = task.labels(spec) if hasattr(task, "labels") else task.labels_text(spec["classes"])
+    (export_dir / LABELS).write_text(labels, encoding="utf-8")
 
     # 3. 验证
     onnx = {"opset": settings["opset"], "batch": settings["batch"], "dynamic": settings["dynamic"],
@@ -119,9 +120,11 @@ def publish(repo: Path, root: Path, spec: dict, run: str, dataset_id: str | None
         "evaluated_on": dataset_id, "metrics": evaluation["metrics"],
         "class_metrics": [item for item in evaluation["classes"] if item["instances"]],
         **({"thresholds": evaluation["thresholds"]} if "thresholds" in evaluation else {}),
-        "gate": gate, "classes": spec["classes"], "input": spec["input"], "output_layout": output_layout,
-        **({"class_changes": class_changes(repo, spec, current)} if current and current.get("classes") !=
-           spec["classes"] else {}),
+        "gate": gate,
+        **({"heads": models.heads(spec)} if "heads" in spec else {"classes": spec["classes"]}),
+        "input": spec["input"], "output_layout": output_layout,
+        **({"class_changes": class_changes(repo, spec, current)} if current and "heads" not in spec and
+           current.get("classes") != spec["classes"] else {}),
         "training_data": training_data(root, spec, record["dataset"]),
         "onnx": onnx, "consistency": consistency,
         "artifacts": {f"{models.ARTIFACTS}/{ONNX}": onnx_sha256,
@@ -133,11 +136,17 @@ def publish(repo: Path, root: Path, spec: dict, run: str, dataset_id: str | None
                   threshold_notes(directory, spec, evaluation.get("thresholds")))
 
 
-def threshold_notes(directory: Path, spec: dict, rows: list[dict] | None) -> list[str]:
-    """nvinfer 配置中的部署阈值在测试划分上的效果（扫描中的那一行），人据此决定是否调整阈值。"""
+def threshold_notes(directory: Path, spec: dict, rows: list[dict] | None, size: int | None = None) -> list[str]:
+    """nvinfer 配置中的部署阈值在测试划分上的效果（扫描中的那一行），人据此决定是否调整阈值。多头模型的
+    rows 是 {属性: 扫描}：同一个阈值对每个头分别生效，每个头一行。size 是类别数（默认 classes 的个数）。"""
     task = tasks.get(spec["task"])
     if not rows or not hasattr(task, "THRESHOLD_KEY"):
         return []
+    if isinstance(rows, dict):
+        sizes = {head["attribute"]: len(head["classes"]) for head in spec.get("heads") or []}
+        return [note.replace(": ", f": {attribute} ", 1) for attribute, found in rows.items()
+                for note in threshold_notes(directory, spec, found, sizes.get(attribute))]
+    size = size or len(spec.get("classes") or []) or None
     notes = []
     for config in sorted(directory.glob("*.txt")):
         value = (models.nvinfer_properties(config) or {}).get(task.THRESHOLD_KEY)
@@ -147,6 +156,10 @@ def threshold_notes(directory: Path, spec: dict, rows: list[dict] | None) -> lis
             row = task.threshold_row(rows, float(value))
         except ValueError:
             row = None
+        if row is None and size and _below(value, 1 / size):
+            notes.append(f"{config.name}: {task.THRESHOLD_KEY}={value} is below 1/{size}: every crop gets a class "
+                         "(the same as no threshold)")
+            continue
         if row is None:
             notes.append(f"{config.name}: {task.THRESHOLD_KEY}={value} is not in the sweep (steps of 0.05); "
                          f"see thresholds in {models.RELEASE}")
@@ -157,6 +170,13 @@ def threshold_notes(directory: Path, spec: dict, rows: list[dict] | None) -> lis
         notes.append(f"{config.name}: {task.THRESHOLD_KEY}={value} labels {row['labeled']:.1%} of the test crops; "
                      f"recall/precision {per_class}")
     return notes
+
+
+def _below(value: str, limit: float) -> bool:
+    try:
+        return float(value) < limit - 1e-9
+    except ValueError:
+        return False
 
 
 def candidates(root: Path, spec: dict, dataset_id: str | None = None,
@@ -188,6 +208,8 @@ def candidates(root: Path, spec: dict, dataset_id: str | None = None,
     else:
         where = f"the test split of dataset {dataset_id}" if dataset_id else "no prepared dataset"
         names = list(task.METRICS)
+        if "heads" in spec:   # 多头：每个头的 recall
+            names = [f"{head['attribute']}.recall" for head in spec["heads"]]
         width = max(len(r["run"]) for r in completed) + 2
         lines = [f"completed runs of {spec['id']} ({where}); nothing was published:",
                  f"    {'run':<{width}}" + "".join(f"{n:>10}" for n in names)
@@ -200,7 +222,7 @@ def candidates(root: Path, spec: dict, dataset_id: str | None = None,
                              for n in names)
             mark = "* " if record["run"] == published else "  "
             differences = _differences(root, spec, record, now, dataset_id)
-            if record.get("classes") != spec["classes"]:
+            if record.get("classes") != models.contract_classes(spec):
                 differences += "  (other classes than model.yaml: cannot be published)"
             finished = (record.get("finished_at") or "")[:16].replace("T", " ")
             lines.append(f"  {mark}{record['run']:<{width}}{values}  {finished:<16}  {differences}")
@@ -270,6 +292,8 @@ def check_gate(repo: Path, root: Path, spec: dict, evaluation: dict, current: di
     """发布门槛。未通过时报错并列出原因；--accept-metrics 只放行“没有可对照的东西”，不放行未达标的指标。"""
     task = tasks.get(spec["task"])
     gate = (spec.get("evaluate") or {}).get("gate") or {}
+    if "heads" in spec:
+        return _check_head_gate(root, spec, task, gate, evaluation, current, accept_metrics, device)
     metrics = evaluation["metrics"]
     result = {"dataset": evaluation["dataset"], "min": {}, "regression": None, "accepted_without_comparison": False}
     failures = []
@@ -343,6 +367,81 @@ def check_gate(repo: Path, root: Path, spec: dict, evaluation: dict, current: di
     return result
 
 
+def _check_head_gate(root: Path, spec: dict, task, gate: dict, evaluation: dict, current: dict | None,
+                     accept_metrics: bool, device: str | None) -> dict:
+    """多头模型的门槛：不带前缀的指标对每个头分别检查，<属性>.<指标> 只检查这个头。测试划分中没有这个头的
+    取值时，下限不通过（无从证明），退化比较跳过这个头。退化比较要求当前发布的头与规格相同（属性、取值与
+    顺序）；不同时与“无法比较”一样要求 --accept-metrics。"""
+    metrics = evaluation["metrics"]
+    result = {"dataset": evaluation["dataset"], "min": {}, "regression": None, "accepted_without_comparison": False}
+    failures = []
+    for name, bound in (gate.get("min") or {}).items():
+        for metric in task.gated_metrics(spec, name):
+            value = metrics.get(metric)
+            passed = value is not None and (value >= bound if task.metric_names(spec)[metric] == "higher"
+                                            else value <= bound)
+            result["min"][metric] = {"bound": bound, "value": value, "passed": passed}
+            if value is None:
+                failures.append(f"{metric}: the test split has no crop with a value of this head, so it cannot "
+                                f"show evaluate.gate.min {bound}")
+            elif not passed:
+                failures.append(f"{metric} {value:.4f} does not reach evaluate.gate.min {bound}")
+    regression = gate.get("regression")
+    unavailable = ""
+    if regression is None:
+        result["regression"] = {"skipped": "evaluate.gate.regression is not configured"}
+    elif current is None:
+        result["regression"] = {"skipped": "there is no published model yet"}
+    else:
+        unavailable = _comparable(root, spec, current)
+        if not unavailable and models.heads(current) != models.heads(spec):
+            unavailable = "its heads differ from model.yaml (a head was added, removed, moved or changed its classes)"
+        checks = []
+        if not unavailable:
+            old_run, max_drop = current["run"]["id"], regression["max_drop"]
+            old_metrics = _metrics(root, spec, old_run, evaluation["dataset"], device)["metrics"]
+            counts = {item["name"]: item["instances"] for item in evaluation["classes"]}
+            for metric in task.gated_metrics(spec, regression["metric"]):
+                if metric not in metrics or metric not in old_metrics:
+                    checks.append({"metric": metric, "skipped": "no test crop has a value of this head"})
+                    continue
+                old, new = old_metrics[metric], metrics[metric]
+                drop = old - new if task.metric_names(spec)[metric] == "higher" else new - old
+                step, rarest = task.resolution(metric, counts)
+                allowed = max(max_drop, step)
+                passed = drop <= allowed
+                head_counts = {n: c for n, c in counts.items() if n.startswith(metric.rpartition(".")[0] + "=")}
+                check = {"metric": metric, "max_drop": max_drop, "published": old, "value": new, "drop": drop,
+                         "resolution": {"one_instance": step, "class": rarest,
+                                        "instances": head_counts.get(rarest) if rarest else sum(head_counts.values())},
+                         "allowed": allowed, "passed": passed}
+                checks.append(check)
+                if not passed:
+                    failures.append(f"{metric} {new:.4f} is {drop:.4f} below the published release "
+                                    f"{current['release']} ({old:.4f}) on the same test split; "
+                                    f"{_allowance_text(check)}")
+            if not any("passed" in check for check in checks):
+                unavailable = "no head has test crops with a value"
+        if unavailable:
+            result["regression"] = {"skipped": unavailable}
+        else:
+            result["regression"] = {"metric": regression["metric"], "max_drop": regression["max_drop"],
+                                    "release": current["release"], "run": current["run"]["id"], "heads": checks,
+                                    "passed": all(check.get("passed", True) for check in checks)}
+    if failures:
+        raise TrainError("the run does not pass the publish gate:\n  " + "\n  ".join(failures))
+    compared = bool(result["min"]) or "passed" in result["regression"]
+    if unavailable and not accept_metrics:
+        raise TrainError(f"cannot compare with the published release {current['release']}: {unavailable}. "
+                         "Review the metrics and pass --accept-metrics to publish without the comparison")
+    if not compared and not accept_metrics:
+        raise TrainError("nothing to check the metrics against: evaluate.gate.min is empty and there is no "
+                         "published model to compare with. Review the metrics and pass --accept-metrics "
+                         "(or set evaluate.gate.min)")
+    result["accepted_without_comparison"] = bool(unavailable) or not compared
+    return result
+
+
 def _allowance_text(regression: dict) -> str:
     """门槛允许的下降与原因：max_drop，或测试实例少时一个实例造成的变化（更大时）。"""
     resolution = regression.get("resolution") or {}
@@ -366,7 +465,7 @@ def _comparable(root: Path, spec: dict, current: dict) -> str:
         run_dir, record = runs.load(root, spec["id"], run)
     except TrainError:
         return f"its run {run!r} is not in this training root"
-    if record["status"] != "completed" or record["classes"] != current.get("classes"):
+    if record["status"] != "completed" or record["classes"] != models.contract_classes(current):
         return f"its run {run} is {record['status']} or has other classes than the release"
     best = run_dir / runs.TRAIN / backends.get(record["backend"]["name"], record["task"]).BEST
     if not best.is_file() or paths.sha256(best) != current["run"].get("weights_sha256"):
@@ -417,7 +516,7 @@ def training_data(root: Path, spec: dict, dataset_id: str) -> dict:
         samples = [s for s in manifest["samples"] if s["source"] == source]
         counts = task.statistics(samples, spec)
         entry = {"images": len(samples), "negatives": sum(1 for s in samples if not s["objects"]),
-                 "instances": {name: counts[name] for name in spec["classes"]}}
+                 "instances": {name: counts[name] for name in models.contract_classes(spec)}}
         directory = paths.source_dir(root, source)
         if (directory / paths.SOURCE_RECORD).is_file():
             entry["skipped"] = dict(sorted(dataset.skipped_now(root, source).items()))
@@ -450,13 +549,22 @@ def _consistency(root: Path, spec: dict, task, backend, best: Path, onnx_path: P
     images = task.consistency_inputs(root, samples, spec, CONSISTENCY_INPUTS)
     size = len(images) if settings["dynamic"] else settings["batch"]
     native, exported = [], []
+    heads = "heads" in spec
     for start in range(0, len(images), size):
         chunk = images[start:start + size]
         chunk += [chunk[-1]] * (size - len(chunk))
         batch = numpy.stack(chunk).astype(numpy.float32)
         native.append(backend.reference(task.NAME, best, spec["output_layout"], batch))
-        exported.append(onnxio.run(onnx_path, batch))
-    summary = task.compare(spec["output_layout"], numpy.concatenate(native), numpy.concatenate(exported))
+        exported.append(onnxio.run_all(onnx_path, batch) if heads else onnxio.run(onnx_path, batch))
+    if heads:
+        # 多头：每个输出层分别拼接、比较；导出的输出按 ONNX 的顺序，也就是头的顺序。
+        count = len(spec["heads"])
+        summary = task.compare_heads(spec["output_layout"],
+                                     [numpy.concatenate([part[i] for part in native]) for i in range(count)],
+                                     [numpy.concatenate([part[i] for part in exported]) for i in range(count)],
+                                     [head["attribute"] for head in spec["heads"]])
+    else:
+        summary = task.compare(spec["output_layout"], numpy.concatenate(native), numpy.concatenate(exported))
     return {**summary, "images": len(images)}
 
 
@@ -565,7 +673,15 @@ def report(result: Result) -> list[str]:
     for name, item in gate["min"].items():
         lines.append(f"  gate min: {name} {item['value']:.4f} >= {item['bound']}")
     regression = gate["regression"]
-    if "passed" in regression:
+    if "heads" in regression:
+        for check in regression["heads"]:
+            if "passed" not in check:
+                lines.append(f"  gate regression: {check['metric']} skipped ({check['skipped']})")
+                continue
+            change = f"drop {check['drop']:.4f}" if check["drop"] > 0 else f"improved by {-check['drop']:.4f}"
+            lines.append(f"  gate regression: {check['metric']} {check['value']:.4f} vs release "
+                         f"{regression['release']} {check['published']:.4f} ({change}); {_allowance_text(check)}")
+    elif "passed" in regression:
         change = (f"drop {regression['drop']:.4f}" if regression["drop"] > 0 else
                   f"improved by {-regression['drop']:.4f}")
         lines.append(f"  gate regression: {regression['metric']} {regression['value']:.4f} vs release "

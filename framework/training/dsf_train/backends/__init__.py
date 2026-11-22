@@ -25,6 +25,9 @@
   reference(task, weights, layout, batch)  原生推理在 layout 下的输出（与导出的 ONNX 比较一致性）：
                                            batch 是 float32 [n, 3, 高, 宽]，返回 numpy 数组
   BEST、LAST                               训练目录中最佳与最近检查点的相对路径（续训从 LAST 开始）
+训练多头二级分类（model.yaml 的 heads，docs/training.md §12.1）的后端另有 HEADS = True，它的分类接口按头给出：
+  crops 的类别号换成各头的取值号列表（None 为屏蔽），predict 每张产出 {"heads": [{"class", "score", "probs"}, …]}，
+  reference 返回按头排列的数组列表，evaluate 返回 tasks.classify.head_metrics 的结果，train 的 class_weights 按头给出。
 """
 
 from __future__ import annotations
@@ -32,9 +35,9 @@ from __future__ import annotations
 from types import ModuleType
 
 from ..errors import TrainError
-from . import ultralytics
+from . import torchvision, ultralytics
 
-BACKENDS: dict[str, ModuleType] = {ultralytics.NAME: ultralytics}
+BACKENDS: dict[str, ModuleType] = {ultralytics.NAME: ultralytics, torchvision.NAME: torchvision}
 
 
 def get(name: object, task: str) -> ModuleType:

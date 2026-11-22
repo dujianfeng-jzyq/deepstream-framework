@@ -201,8 +201,8 @@ def apply(target: Path, root: Path) -> Applied:
                 removed.append(index)
             elif action == "accept":
                 candidate = item["predicted"][decision["candidate"]]
-                if "value" in candidate:            # 二级分类与提议：填上取值
-                    raw.setdefault("attributes", {})[attribute] = candidate["value"]
+                if "value" in candidate:            # 二级分类与提议：填上取值（多头：这一项的属性）
+                    raw.setdefault("attributes", {})[item.get("attribute") or attribute] = candidate["value"]
                 elif raw is None:                   # 多检：增加这个框
                     raw = xanylabeling.new_shape(candidate["label"], detect.SHAPE,
                                                  xanylabeling.rectangle_points(candidate["box"]))

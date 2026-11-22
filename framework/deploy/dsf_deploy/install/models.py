@@ -174,7 +174,7 @@ def _changes(package: Path, install_dir: Path, ids: list[str], rollback: bool) -
                 print(f"{model} 已是 {installed.get('release')}，跳过")
                 continue
         incoming = _release(candidate)
-        for key, meaning in (("classes", "类别"), ("output_layout", "输出布局")):
+        for key, meaning in (("classes", "类别"), ("heads", "属性头"), ("output_layout", "输出布局")):
             if incoming.get(key) != installed.get(key):
                 raise DeployError(f"{model} 的{meaning}与已安装的不同：业务规则、二级模型与解析插件依赖它，"
                                   "需要完整的发布包")

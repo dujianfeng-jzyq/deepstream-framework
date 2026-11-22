@@ -22,6 +22,24 @@ def _classes(args: argparse.Namespace) -> list[str]:
     return classes
 
 
+def _heads(values: list[str]) -> list[tuple[str, list[str]]]:
+    """--head ATTRIBUTE=V1,V2,…（多头二级模型的一个头）。"""
+    heads = []
+    for value in values:
+        attribute, sep, text = value.partition("=")
+        if not sep or not attribute.strip():
+            raise TrainError(f"--head {value!r}: expected <attribute>=<value>,<value>…")
+        heads.append((attribute.strip(), [item.strip() for item in text.split(",") if item.strip()]))
+    return heads
+
+
+def _attributes(model: dict) -> str:
+    """二级模型读取的属性（多头时以 、 连接），用于输出。"""
+    if "heads" in model:
+        return "、".join(head["attribute"] for head in model["heads"])
+    return model["data"]["from_parent"]["attribute"]
+
+
 def _options(values: list[str]) -> dict:
     """--option KEY=VALUE：值按 YAML 标量解读（epochs=3 是整数，device=0,1 是字符串）。"""
     from dsf import yamlio
@@ -118,6 +136,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--parent-class", dest="parent_classes", action="append",
                    help="classify: a parent class whose boxes are classified (repeat)")
     p.add_argument("--attribute", default="", help="classify: the box attribute whose values are the classes")
+    p.add_argument("--head", dest="heads", action="append", default=[], metavar="ATTRIBUTE=V1,V2",
+                   help="classify: a head of a multi-head model, the box attribute and its values (repeat; replaces "
+                        "--class and --attribute)")
+    p.add_argument("--ignore-class", dest="ignore", action="append", default=[], metavar="VALUE",
+                   help="with --head: a value that only masks its head, e.g. 未知 (repeat; written to every head)")
 
     p = commands.add_parser("import", help="import images and videos (with their annotations) into a source")
     p.add_argument("source", help="source name under <train-root>/sources/ (created or extended)")
@@ -215,6 +238,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--reason", default="",
                    help="with --skip-source, or source add: why the checked images need no review for the classes "
                         "the source gains")
+    p.add_argument("--head", metavar="ATTRIBUTE",
+                   help="with add/rename/retire on a multi-head model: the head whose values change")
 
     args = parser.parse_args(argv)
     repo = (args.repo or paths.repo_root()).resolve()
@@ -225,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             if target.exists():
                 raise TrainError(f"{target} already exists")
             text = spec.skeleton(args.model, args.task, _classes(args), args.display_name, args.parent,
-                                 args.parent_classes, args.attribute)
+                                 args.parent_classes, args.attribute, _heads(args.heads), args.ignore)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
             try:
@@ -270,8 +295,9 @@ def main(argv: list[str] | None = None) -> int:
             result = prelabel.prelabel_attribute(repo, root, model, args.source, args.run, args.conf, args.device)
             used = result.model
             name = f"release {used['release']} (run {used['run']})" if "release" in used else f"run {used['run']}"
-            attribute = model["data"]["from_parent"]["attribute"]
-            print(f"prelabeled {attribute} with {name}: {result.boxes} boxes filled, {result.unsure} left empty "
+            attribute = _attributes(model)
+            noun = "values" if "heads" in model else "boxes"
+            print(f"prelabeled {attribute} with {name}: {result.boxes} {noun} filled, {result.unsure} left empty "
                   f"(below --conf {args.conf})")
             if result.direct:
                 print(f"  wrote {result.direct} unchecked images of {args.source}: correct the boxes and {attribute} "
@@ -285,8 +311,8 @@ def main(argv: list[str] | None = None) -> int:
                 _print(labeling.refresh(repo, root, [args.source]))
             if result.proposals:
                 review_name = f"{model['id']}-prelabel-{args.source}"
-                target, count, _ = review.propose(root, review_name, model["id"], used["run"], attribute,
-                                                  result.proposals)
+                target, count, _ = review.propose(root, review_name, model["id"], used["run"],
+                                                  None if "heads" in model else attribute, result.proposals)
                 print(f"review {review_name}: {count} boxes of checked images in {target}\n  open it in the viewer "
                       f"and take, correct or leave empty each proposal: train review serve {review_name}\n"
                       f"  then write the decided ones back: train review apply {review_name}")
@@ -389,7 +415,12 @@ def main(argv: list[str] | None = None) -> int:
             model = spec.load(repo, args.model)
             if model.get("cascade") and args.skip_source:
                 raise TrainError(f"--skip-source is for detection models: the classes of {args.model} are values of "
-                                 f"the box attribute {model['data']['from_parent']['attribute']}")
+                                 f"the box attribute {_attributes(model)}")
+            if args.head and (args.operation not in ("add", "rename", "retire") or "heads" not in model):
+                raise TrainError("--head goes with add, rename or retire on a model with heads")
+            if "heads" in model and args.operation in ("add", "rename", "retire") and not args.head:
+                raise TrainError(f"{args.model} has heads: name the head whose values change with --head <attribute> "
+                                 f"({_attributes(model)})")
             arity = {"source": 2, "add": 1, "rename": 2, "retire": 1, None: 0}[args.operation]
             adding = args.from_class or args.skip_source
             usage = ("usage: train update <id> [source add|remove <source> [--reason <text>] | add <class> "
@@ -410,16 +441,16 @@ def main(argv: list[str] | None = None) -> int:
             elif args.operation == "source":
                 result = update.remove_source(repo, root, model, args.names[1])
             elif args.operation == "add" and model.get("cascade"):
-                result = update.add_value(repo, root, model, args.names[0], args.from_class)
+                result = update.add_value(repo, root, model, args.names[0], args.from_class, args.head)
             elif args.operation == "add":
                 skip = {source: args.reason for source in args.skip_source}
                 result = update.add(repo, root, model, args.names[0], args.from_class, skip)
             elif args.operation == "rename" and model.get("cascade"):
-                result = update.rename_value(repo, root, model, *args.names)
+                result = update.rename_value(repo, root, model, *args.names, head=args.head)
             elif args.operation == "rename":
                 result = update.rename(repo, root, model, *args.names)
             elif args.operation == "retire" and model.get("cascade"):
-                result = update.retire_value(repo, root, model, args.names[0], args.into)
+                result = update.retire_value(repo, root, model, args.names[0], args.into, args.head)
             elif args.operation == "retire":
                 result = update.retire(repo, root, model, args.names[0], args.into)
             if result is not None:

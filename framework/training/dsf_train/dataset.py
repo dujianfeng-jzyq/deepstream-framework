@@ -18,6 +18,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from dsf_deploy import models
+
 from . import backends, paths, sources, split, tasks, xanylabeling
 from .errors import TrainError
 
@@ -92,7 +94,7 @@ def prepare(repo: Path, root: Path, spec: dict) -> Result:
                          ": mark finished images as checked in X-AnyLabeling (or train accept)")
 
     # 清单只含决定训练结果的内容（不含时间与路径），同样的输入总得到同样的标识。
-    manifest = {"schema": SCHEMA, "model": spec["id"], "task": task.NAME, "classes": spec["classes"],
+    manifest = {"schema": SCHEMA, "model": spec["id"], "task": task.NAME, "classes": models.contract_classes(spec),
                 **task.manifest_fields(spec),
                 "split": {"seed": params["seed"], "val": params["val"], "test": params["test"]},
                 "samples": samples}
@@ -154,7 +156,7 @@ def locate(root: Path, spec: dict, dataset_id: str | None = None) -> tuple[str, 
     if not dataset_id or "/" in dataset_id or not (directory / paths.MANIFEST).is_file():
         raise TrainError(f"dataset {dataset_id!r} of {spec['id']} does not exist under {models_root}")
     manifest = json.loads((directory / paths.MANIFEST).read_text(encoding="utf-8"))
-    if manifest["classes"] != spec["classes"]:
+    if manifest["classes"] != models.contract_classes(spec):
         raise TrainError(f"dataset {dataset_id} was prepared with other classes than {spec['id']}/model.yaml "
                          f"has now: run train prepare {spec['id']} again")
     return dataset_id, directory, manifest
@@ -172,15 +174,16 @@ def report(result: Result, spec: dict) -> list[str]:
         groups = len({s["group"] for s in items})
         lines.append(f"  {name:<5} {len(items):6d} images ({negatives} without objects), {groups} groups")
     counts = {name: task.statistics(items, spec) for name, items in by_split.items()}
-    width = max(display_width(c) for c in [*spec["classes"], "class"])
+    classes = models.contract_classes(spec)   # 多头：按头展开的“属性=取值”
+    width = max(display_width(c) for c in [*classes, "class"])
     lines.append(f"  {pad('class', width)}  {'train':>6} {'val':>6} {'test':>6}")
-    for name in spec["classes"]:
+    for name in classes:
         lines.append(f"  {pad(name, width)}  " + " ".join(f"{counts[s][name]:6d}" for s in split.SPLITS))
     for (source, reason), count in sorted(result.skipped.items()):
         lines.append(f"  skipped {count} images of {source}: {reason}")
     for reason, count in sorted(result.ignored_shapes.items()):
         lines.append(f"  ignored {count} {reason}")
-    missing = [name for name in spec["classes"] if counts["test"][name] == 0]
+    missing = [name for name in classes if counts["test"][name] == 0]
     if missing:
         listed = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         lines.append(f"  warning: {len(missing)} classes have no test instances ({listed}); "

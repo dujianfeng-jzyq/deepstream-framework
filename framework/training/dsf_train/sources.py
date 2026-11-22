@@ -76,7 +76,7 @@ def missing_classes(spec: dict, source_classes: dict[str, list[str]]) -> list[st
         missing = [name for name in task.source_labels(spec) if name not in names]
         if not missing:
             continue
-        if task.source_labels(spec) is spec["classes"]:
+        if not spec.get("cascade"):
             problems.append(f"source {source} has no class {', '.join(missing)}: its images cannot show them. "
                             f"Add sources with train update {spec['id']} source add <source> and classes with "
                             f"train update {spec['id']} add <class>, not by editing model.yaml")
