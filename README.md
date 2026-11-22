@@ -8,27 +8,37 @@
 |---|---|
 | [框架使用指南](docs/framework.md) | 架构、C++/Python 接口、块与组件、消息 schema、新增应用 |
 | [构建与部署](docs/deployment.md) | 镜像、Compose、配置渲染、engine、打包与安装 |
+| [模型训练与发布](docs/training.md) | 导入、标注、训练、评估、复核、发布与模型包 |
 | [设计文档](docs/design.md) | 设计目标、总体架构、核心机制与扩展边界 |
 | [开发约定](AGENTS.md) | 修改代码时必须遵守的边界与验证要求 |
 
 ## 本地开发
 
-程序在 builder 镜像中编译、测试并打进载荷，宿主不需要编译环境：`docker compose build deepstream-apps` 就是完整验证（全部 CTest 与原始 base 中的自检，见[构建与运行](#构建与运行)）。
+完整验证是 `docker compose build deepstream-apps`：builder 镜像中编译、运行全部 CTest（任何 SKIP 计为失败），再在原始 base 中自检，宿主不需要编译环境。宿主环境用于 IDE（`compile_commands.json`）与迭代时的快速检查。
 
-宿主 CMake 是可选的，用于 IDE（`compile_commands.json`）和 C++ 的增量快速迭代。需要 C++17 编译器、CMake 3.22+、pkg-config，以及 GStreamer 1.20+、yaml-cpp、hiredis、spdlog/fmt、nlohmann-json 开发包：
+Ubuntu 22.04 上一次装齐（与 builder 相同的测试依赖，用例不会因缺少依赖而 SKIP）：
+
+```bash
+sudo apt-get install -y build-essential cmake ninja-build pkg-config \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libyaml-cpp-dev libhiredis-dev \
+  libspdlog-dev libfmt-dev nlohmann-json3-dev \
+  gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
+  python3-yaml python3-pyflakes python3-redis python3-pil python3-numpy redis-server ffmpeg
+sudo systemctl disable --now redis-server   # 测试自己启动 redis-server；host 网络的部署（jetson-ds71）要用 6379
+```
+
+另需 Docker 与 Compose 2.22+（部署测试用 `docker compose config` 解析文件，不启动服务）。DeepStream SDK 通常只在镜像中：宿主没有时（自动探测 `/opt/nvidia/deepstream/deepstream`，可用 `-DDEEPSTREAM_ROOT=` 指定）只跳过需要它的应用与插件，框架、配置与拓扑照常构建和测试，macOS 上也能开发。
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-cmake --build build
-(cd build && ctest --output-on-failure)
+cmake --build build && (cd build && ctest --output-on-failure)
 ```
 
-DeepStream SDK 自动探测（默认 `/opt/nvidia/deepstream/deepstream`，可用 `-DDEEPSTREAM_ROOT=` 指定）。SDK 不可用时只跳过需要它的应用与插件，框架、应用的配置与拓扑测试照常构建——在 macOS 上也能开发。pyflakes、redis-py、redis-server 缺失时相应用例 SKIP，builder 中都会执行。
-
-只改 Python（部署工具、Python 服务）时不需要 CMake，Python 3.9+ 与 PyYAML 即可：
+只改 Python（部署工具、训练工具、Python 服务）时不需要 CMake：
 
 ```bash
-PYTHONPATH=framework/python:framework/deploy:framework/tests/python python3 -m unittest discover -s framework/tests/python
+PYTHONPATH=framework/python:framework/deploy:framework/training:framework/tests/python \
+  python3 -m unittest discover -s framework/tests/python
 ```
 
 ## 构建与运行
@@ -65,9 +75,9 @@ docker compose logs -f example-app
 MEDIAMTX_PUBLISH_PASSWORD=<口令> tools/push_sample_video.sh video.mp4  # 用本地视频模拟相机（推到 MediaMTX）
 ```
 
-数据目录必须在首次 `docker compose up` 前以当前用户创建：缺失的 bind 源会被 Docker 以 root 创建，服务以 `HOST_UID:HOST_GID` 运行时无法写入（如 `Permission denied: '/data/engines'`），此时执行 `sudo chown -R $(id -u):$(id -g) <数据目录>` 修复。安装器会自动创建并检查该目录。
+数据目录要在首次 `docker compose up` 前以当前用户创建，否则 Docker 以 root 创建它，服务无法写入（`Permission denied: '/data/engines'`），用 `sudo chown -R $(id -u):$(id -g) <数据目录>` 修复。
 
-开发机上的载荷卷名固定为 `<项目名>_app-files-dev`（卷名在构建之前确定）。重新构建程序后 `deepstream-apps` 会报告卷中的程序与镜像不一致并失败，不会悄悄运行旧程序：执行 `docker compose down && docker volume rm <项目名>_app-files-dev && docker compose up -d`（不用 `down -v`，它会连同服务的其他命名卷一起删除）。安装的项目按载荷内容命名载荷卷，不需要这一步。
+重新构建程序后 `deepstream-apps` 报告卷中的程序与镜像不一致：开发机的载荷卷名固定，执行 `docker compose down && docker volume rm <项目名>_app-files-dev && docker compose up -d`（不要用 `down -v`，它会删除服务的其他命名卷）。
 
 ## 发布与安装
 
