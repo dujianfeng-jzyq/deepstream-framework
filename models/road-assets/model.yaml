@@ -45,12 +45,12 @@ output_layout: xyxy-confidence-class_id
 # ignore_classes 中的丢弃。划分按采集组（导入时确定：同一视频、同一目录或同一文件名前缀）的哈希决定，
 # 加入新来源时已有样本的划分不变（docs/training.md §6）。
 data:
-  sources: [road-assets, occlusion-01]
+  sources: [acceptance-trainval, acceptance-test]
   ignore_classes: [待定]
   split:
     val: 0.15
     test: 0.15
-    seed: 42
+    seed: 5531
 
 # 训练：backend 选择训练后端；options 原样交给后端（这里是 Ultralytics 的 train 参数）。
 train:
