@@ -158,6 +158,11 @@ def _changes(package: Path, install_dir: Path, ids: list[str], rollback: bool) -
         packaged = _release(package / layout.MODELS / model)
         if rollback:
             candidate = install_dir / layout.PREVIOUS_MODELS / model
+            if (installed.get("release") != packaged.get("release") and candidate.is_dir()
+                    and _release(candidate).get("release") == packaged.get("release")):
+                # 本包已经回滚过（包括多个模型的回滚中途失败后重新运行）
+                print(f"{model} 已回滚到 {installed.get('release')}，跳过")
+                continue
             if installed.get("release") != packaged.get("release"):
                 raise DeployError(f"{model} 当前是 {installed.get('release')}，不是这个包装入的 "
                                   f"{packaged.get('release')}：回滚只撤销本包的安装")
@@ -277,14 +282,27 @@ def _run_builder(builder: dict, config: dict, install_dir: Path, models_dir: Pat
 
 def _swap(install_dir: Path, model: str, candidate: Path) -> None:
     """candidate 换入 models/<model>，原来的移到 .models-previous/<model>（替换更早的上一份）。
-    都在安装目录中，改名即切换；服务挂载的是 models/ 目录，改名后立即看到新内容。"""
+    都在安装目录中，改名即切换；服务挂载的是 models/ 目录，改名后立即看到新内容。
+    任何一步失败都把已做的改名退回：models/<model> 不能缺失，否则重新安装与回滚都无法进行。
+    更早的上一份先移到 candidate 旁边（暂存目录，安装结束时删除），切换成功后才丢弃。"""
     current = install_dir / layout.MODELS / model
     previous = install_dir / layout.PREVIOUS_MODELS / model
+    older = candidate.with_name(candidate.name + ".replaced")
     previous.parent.mkdir(exist_ok=True)
     if previous.exists():
-        shutil.rmtree(previous)
-    os.rename(current, previous)
-    os.rename(candidate, current)
+        os.rename(previous, older)
+    try:
+        os.rename(current, previous)
+        try:
+            os.rename(candidate, current)
+        except BaseException:
+            os.rename(previous, current)
+            raise
+    except BaseException:
+        if older.exists():
+            os.rename(older, previous)
+        raise
+    shutil.rmtree(older, ignore_errors=True)
 
 
 def _update_managed(install_dir: Path, changed: list[str]) -> None:
@@ -303,12 +321,13 @@ def _update_managed(install_dir: Path, changed: list[str]) -> None:
 
 
 def _incomplete(package: Path, install_dir: Path, consumers: list[str], rollback: bool) -> str:
-    """切换之后、重启之前的失败：模型目录可能已是新的而服务仍在用旧 engine。再次运行安装会认为已经装好
-    而跳过，所以直接给出重启命令。"""
+    """切换之后、重启之前的失败：模型目录可能已是新的而服务仍在用旧 engine。单个模型的切换失败会退回，
+    所以每个模型要么已切换、要么保持原样。全部切换后再次运行安装会认为已经装好而跳过，所以直接给出重启
+    命令；只切换了一部分时重新运行会跳过已切换的、装入其余的并重启服务。"""
     restart = f"cd {install_dir} && docker compose restart {' '.join(consumers)}" if consumers else ""
     lines = [f"\n{'回滚' if rollback else '安装'}未完成：模型目录可能已切换而服务没有重启。",
-             f"  查看：ls {install_dir / layout.MODELS}（release.json 是当前的模型）"]
+             f"  查看：cat {install_dir / layout.MODELS}/*/release.json（当前的模型）"]
     if restart:
-        lines.append(f"  已切换时完成：{restart}")
-    lines.append(f"  没有切换时：在 {package} 中重新运行 ./install.sh{' --rollback' if rollback else ''}")
+        lines.append(f"  全部已切换时完成：{restart}")
+    lines.append(f"  其余情况：在 {package} 中重新运行 ./install.sh{' --rollback' if rollback else ''}")
     return "\n".join(lines)

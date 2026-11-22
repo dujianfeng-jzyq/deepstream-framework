@@ -15,6 +15,7 @@ from deploy_support import ROOT, docker_cli_available, write_classifier
 from dsf_deploy import inventory, layout, models, modelpack
 from dsf_deploy.errors import DeployError
 from dsf_deploy.install import preflight
+from dsf_deploy.install import models as models_install
 from dsf_deploy.install.models import ModelOptions, install_models
 from test_pack_install import InstallTestCase
 
@@ -149,8 +150,14 @@ class ModelPackageTest(InstallTestCase):
         self.assertEqual(self.release(self.install_dir / layout.PREVIOUS_MODELS / "m"), "r2")
         self.assertTrue(any("restart" in c for c in self.target.calls if c[0] == "compose"))
         self.assertIn("模型已回滚：m r1", output)
+        output, _ = self.install_models(package, rollback=True)               # 已经回滚过：跳过
+        self.assertIn("m 已回滚到 r1，跳过", output)
+        self.assertEqual(self.release(self.model), "r1")
+        self.assertEqual(self.runs(), [])
+
+        self.republish("r3")
         with self.assertRaisesRegex(DeployError, "回滚只撤销本包的安装"):
-            self.install_models(package, rollback=True)
+            self.install_models(self.pack_models(), rollback=True)
 
     def test_incompatible_or_unsupported_changes_change_nothing(self):
         before = self.snapshot()
@@ -191,6 +198,34 @@ class ModelPackageTest(InstallTestCase):
         # 切换已完成：再次运行会跳过，所以提示直接给出重启命令。
         self.assertEqual(self.release(self.model), "r2")
         self.assertIn(f"cd {self.install_dir} && docker compose restart app", errors.getvalue())
+
+    def test_a_failed_swap_restores_the_model_directory(self):
+        self.republish("r2")
+        package = self.pack_models()
+        self.install_models(package)                                          # 当前 r2，上一份 r1
+        self.republish("r3")
+        package = self.pack_models()
+        real_rename = models_install.os.rename
+
+        def rename(source, target):
+            if str(source).startswith(str(self.install_dir / layout.STAGED_MODELS)) and target == self.model:
+                raise OSError("injected")
+            real_rename(source, target)
+
+        errors = io.StringIO()
+        self.target.calls.clear()
+        with mock.patch.object(models_install.os, "rename", rename):
+            with redirect_stdout(io.StringIO()), redirect_stderr(errors), self.assertRaisesRegex(OSError, "injected"):
+                install_models(ModelOptions(package, install_dir=self.install_dir), self.target)
+        # 改名全部退回：当前与上一份都与失败前相同，暂存目录已删除。
+        self.assertEqual(self.release(self.model), "r2")
+        self.assertEqual(self.release(self.install_dir / layout.PREVIOUS_MODELS / "m"), "r1")
+        self.assertFalse((self.install_dir / layout.STAGED_MODELS).exists())
+        self.assertFalse([c for c in self.target.calls if c[0] == "compose" and "restart" in c])
+        self.assertIn(f"在 {package} 中重新运行 ./install.sh", errors.getvalue())
+        output, _ = self.install_models(package)                              # 按提示重新运行即可完成
+        self.assertEqual(self.release(self.model), "r3")
+        self.assertIn("模型已更新：m r3", output)
 
     def test_a_second_stage_model_is_checked_against_the_installed_parent(self):
         # 已安装的项目带二级模型 c（作用于 m 的 person）；之后只装 c 的新发布。
