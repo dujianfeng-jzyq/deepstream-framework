@@ -47,10 +47,17 @@ inference:
   - name: pgie
     plugin: nvinfer
     config_file: ${CONTAINER_MODELS_PATH}/road-assets/nvinfer.txt
-  # 二级分类：对 pgie 检测到的标志牌判断是否遮挡，结果在检测消息对象的 classes[] 中。
-  - name: sgie
+  # 二级分类：对 pgie 检测到的标志牌、防撞桶、防撞垫各用一个多头模型分类，结果在检测消息对象的 classes[] 中：
+  # component_id 是模型的 gie-unique-id，attribute_id 是头（属性）的序号，label 是该头的取值。
+  - name: sign-status
     plugin: nvinfer
-    config_file: ${CONTAINER_MODELS_PATH}/sign-occlusion/nvinfer.txt
+    config_file: ${CONTAINER_MODELS_PATH}/sign-status/nvinfer.txt
+  - name: barrel-status
+    plugin: nvinfer
+    config_file: ${CONTAINER_MODELS_PATH}/barrel-status/nvinfer.txt
+  - name: cushion-status
+    plugin: nvinfer
+    config_file: ${CONTAINER_MODELS_PATH}/cushion-status/nvinfer.txt
 
 tracker:
   enabled: true
