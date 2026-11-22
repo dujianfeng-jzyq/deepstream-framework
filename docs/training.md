@@ -57,14 +57,14 @@ git commit && scripts/build-release.sh        提交、打包（模型校验）�
 ```text
 train import batch-07 <新图片或视频>
 train update road-assets source add batch-07
-train update sign-occlusion source add batch-07   二级模型也在这批素材上训练：属性文件中有它的属性
+train update sign-status source add batch-07      二级模型也在这批素材上训练：属性文件中有它的属性
 train prelabel road-assets --source batch-07   默认用当前发布的模型，写出未勾选的框
-train prelabel sign-occlusion --source batch-07
-                                              在这些框上填“遮挡”（也可以用 --run 指定未发布的 run）
+train prelabel sign-status --source batch-07
+                                              在这些框上填缺失的属性（也可以用 --run 指定未发布的 run）
 （在 X-AnyLabeling 中载入 road-assets.classes.txt 与 road-assets.attributes.json，一次修正框与属性并勾选）
 train run road-assets
 train publish road-assets <run>                与当前模型在同一测试集上比较，退化则拒绝
-train run sign-occlusion && train publish sign-occlusion <run>
+train run sign-status && train publish sign-status <run>
 ```
 
 ## 3. 模型目录（仓库内）
