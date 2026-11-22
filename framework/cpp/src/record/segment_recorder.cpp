@@ -258,11 +258,31 @@ void SegmentRecorder::OnCreated(gst::Pipeline& pipeline, GstElement* bin) {
   input_.Attach(GST_BIN(bin), options_.element, "video", GST_PAD_PROBE_TYPE_BUFFER, &SegmentRecorder::OnInput,
                 this);
   if (options_.split_on_gap.count() > 0) {
-    // 检查间隔取阈值的 1/4（不超过 0.5 秒），收尾在断流 1～1.25 倍阈值之间发生。
-    const auto interval = std::clamp(options_.split_on_gap / 4, std::chrono::milliseconds(10),
-                                     std::chrono::milliseconds(500));
-    stall_check_ = pipeline.Every(interval, [this] { CloseOnStall(); });
+    stall_stop_ = false;
+    stall_worker_ = std::thread([this] { WatchStall(); });
   }
+}
+
+// 断流收尾在独立线程中进行：补帧经 gst_pad_chain 同步进入 splitmuxsink，可能阻塞到下游写出，
+// 不能占用控制线程（总线、定时任务、就绪文件与停止流程都在那里）。
+void SegmentRecorder::WatchStall() {
+  // 检查间隔取阈值的 1/4（不超过 0.5 秒），收尾在断流 1～1.25 倍阈值之间发生。
+  const auto interval =
+      std::clamp(options_.split_on_gap / 4, std::chrono::milliseconds(10), std::chrono::milliseconds(500));
+  std::unique_lock<std::mutex> lock(stall_mutex_);
+  while (!stall_wakeup_.wait_for(lock, interval, [this] { return stall_stop_; })) {
+    lock.unlock();
+    CloseOnStall();
+    lock.lock();
+  }
+}
+
+void SegmentRecorder::StopStallWatch() {
+  {
+    std::lock_guard<std::mutex> lock(stall_mutex_);
+    stall_stop_ = true;
+  }
+  stall_wakeup_.notify_all();
 }
 
 namespace {
@@ -298,8 +318,7 @@ GstPadProbeReturn SegmentRecorder::OnInput(GstPad* pad, GstPadProbeInfo* info, g
   auto* recorder = static_cast<SegmentRecorder*>(self);
   GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
   if (GST_BUFFER_FLAG_IS_SET(buffer, kPlaceholder)) {
-    // CloseOnStall 补入的占位帧；恢复的帧已经先到时丢弃，不能让时间戳倒退。
-    if (!recorder->stalled_.load()) return GST_PAD_PROBE_DROP;
+    // CloseOnStall 补入的占位帧（它在同一流锁内确认没有恢复的帧之后才补入）。
     recorder->after_placeholders_ = true;
     return GST_PAD_PROBE_OK;
   }
@@ -369,11 +388,30 @@ GstPadProbeReturn SegmentRecorder::OnInput(GstPad* pad, GstPadProbeInfo* info, g
 
 // 断流超过 split_on_gap：在最后一帧之后请求切分并补两帧占位关键帧。第一帧让断流前的 GOP 收齐写入
 // 当前分段；第二帧收齐第一帧组成的 GOP，splitmuxsink 据切分请求收尾当前分段，占位帧进入占位文件。
-// 补帧经 gst_pad_chain 进入录像入口，与恢复的帧由 pad 的流锁串行化，OnInput 按 stalled_ 决定取舍。
+// 判断与补帧都在录像入口的流锁内：恢复的帧经同一把锁进入 OnInput，要么整个先于判断（不再断流，
+// 不补帧），要么在占位帧之后（开始新分段），时间戳不会倒退。流锁是递归锁，嵌套的 gst_pad_chain 可以再取。
 void SegmentRecorder::CloseOnStall() {
-  if (sink_ == nullptr || !received_.load() || stalled_.load() || awaiting_keyframe_.load()) return;
-  const std::int64_t idle = SteadyMilliseconds() - last_arrival_ms_.load();
-  if (idle < options_.split_on_gap.count()) return;
+  const auto idle_since = [this] { return SteadyMilliseconds() - last_arrival_ms_.load(); };
+  const auto should_close = [&] {
+    return !stall_stop_requested() && received_.load() && !stalled_.load() && !awaiting_keyframe_.load() &&
+           idle_since() >= options_.split_on_gap.count();
+  };
+  if (!should_close()) return;  // 不取流锁的预检，正常推流时不与流线程竞争
+  GstPad* video = gst_element_get_static_pad(sink_, "video");
+  if (video == nullptr) return;
+  GST_PAD_STREAM_LOCK(video);
+  if (should_close()) InjectPlaceholders(video, idle_since());
+  GST_PAD_STREAM_UNLOCK(video);
+  gst_object_unref(video);
+}
+
+bool SegmentRecorder::stall_stop_requested() {
+  std::lock_guard<std::mutex> lock(stall_mutex_);
+  return stall_stop_;
+}
+
+// 调用方持有 video 的流锁。
+void SegmentRecorder::InjectPlaceholders(GstPad* video, std::int64_t idle) {
   GstClockTime end = GST_CLOCK_TIME_NONE;
   GstClockTime step = GST_CLOCK_TIME_NONE;
   {
@@ -383,8 +421,6 @@ void SegmentRecorder::CloseOnStall() {
   }
   if (!GST_CLOCK_TIME_IS_VALID(end)) return;
   if (!GST_CLOCK_TIME_IS_VALID(step) || step == 0) step = 40 * GST_MSECOND;
-  GstPad* video = gst_element_get_static_pad(sink_, "video");
-  if (video == nullptr) return;
   stalled_.store(true);
   g_signal_emit_by_name(sink_, "split-at-running-time", static_cast<guint64>(RunningTime(video, end)));
   for (GstClockTime i = 0; i < 2; ++i) {
@@ -396,7 +432,6 @@ void SegmentRecorder::CloseOnStall() {
     GST_BUFFER_FLAG_SET(placeholder, kPlaceholder);
     gst_pad_chain(video, placeholder);
   }
-  gst_object_unref(video);
   {
     std::lock_guard<std::mutex> lock(mutex_);
     ++stall_closes_;
@@ -425,7 +460,9 @@ GstPadProbeReturn SegmentRecorder::OnSinkData(GstPad* /*pad*/, GstPadProbeInfo* 
 
 void SegmentRecorder::OnReleased() {
   fallback_.Cancel();
-  stall_check_.Cancel();
+  // 管线已置 NULL：补帧线程即使正在 gst_pad_chain 中也会因 pad 刷新而返回。
+  StopStallWatch();
+  if (stall_worker_.joinable()) stall_worker_.join();
   pipeline_ = nullptr;
   input_.Remove();
   sink_data_.Remove();
@@ -570,7 +607,7 @@ void SegmentRecorder::Prune() {
 }
 
 void SegmentRecorder::OnStopping() {
-  stall_check_.Cancel();
+  StopStallWatch();  // 不等待线程结束：它可能正阻塞在补帧中，在 OnReleased 中回收
   // 不在这里立即向 splitmuxsink 发送 EOS：停止时管线在每个源之后注入 EOS，它跟在最后一帧后面
   // 依次流经编码器、parser 与队列。提前在录像入口发 EOS 会让分段立即封装，上游仍在处理的帧
   // （编码器内部、tee 分支的队列）随后到达时被丢弃。排空完成以 fragment-closed 为准（见 Drained）。

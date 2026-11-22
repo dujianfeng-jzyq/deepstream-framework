@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -22,6 +23,7 @@
 #include <set>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gst/gst.h>
@@ -156,7 +158,11 @@ class SegmentRecorder : public gst::Component {
   static GstPadProbeReturn OnInput(GstPad* pad, GstPadProbeInfo* info, gpointer self);
   static GstPadProbeReturn OnSinkData(GstPad* pad, GstPadProbeInfo* info, gpointer self);
   void Prune();  // 控制线程
-  void CloseOnStall();  // 控制线程
+  void WatchStall();  // 补帧线程的主循环
+  void StopStallWatch();  // 任意线程；不等待线程结束
+  bool stall_stop_requested();
+  void CloseOnStall();  // 补帧线程
+  void InjectPlaceholders(GstPad* video, std::int64_t idle);  // 补帧线程，持有 video 的流锁
 
   RecorderOptions options_;
   Events events_;
@@ -182,23 +188,28 @@ class SegmentRecorder : public gst::Component {
   GstElement* sink_ = nullptr;
   gulong handler_ = 0;
   gst::PadProbe input_;  // 录像入口：按时长与断流请求切分
-  GstClockTime last_input_ = GST_CLOCK_TIME_NONE;  // 以下五项只在流线程访问
+  // 以下五项只在录像入口（video ghost pad）的流锁内访问：流线程，或补帧时的补帧线程。
+  GstClockTime last_input_ = GST_CLOCK_TIME_NONE;
   GstClockTime last_duration_ = GST_CLOCK_TIME_NONE;
   GstClockTime segment_begin_ = GST_CLOCK_TIME_NONE;  // 当前分段第一个关键帧的 running-time
   bool after_placeholders_ = false;  // 占位帧已写入：下一帧开始新分段
   std::uint64_t skipped_ = 0;
-  // 以下三项由流线程写、控制线程（断流收尾）读。
+  // 以下三项由流线程写、补帧线程不持流锁预检时读。
   std::atomic<bool> awaiting_keyframe_{false};  // 断流后丢弃关键帧之前的帧
   std::atomic<std::int64_t> last_arrival_ms_{0};  // 最后一帧到达录像入口的主机单调时钟
-  // 已决定补占位帧、尚未收到恢复后的帧。恢复的帧先于占位帧到达时清除它，占位帧随之丢弃。
+  // 已补占位帧、尚未收到恢复后的帧；期间不再补帧。
   std::atomic<bool> stalled_{false};
   // 挂在录像入口（ghost pad）的内部 pad 上：管线在 ghost pad 上记录 EOS 到达，之后才轮到这里，
-  // 丢弃无数据的 EOS 不会让排空等到超时。received_ 由流线程与兜底 EOS 的控制线程访问。
+  // 丢弃无数据的 EOS 不会让排空等到超时。received_ 由流线程、补帧线程与兜底 EOS 的控制线程访问。
   gst::PadProbe sink_data_;
   std::atomic<bool> received_{false};
   gst::Pipeline* pipeline_ = nullptr;  // OnCreated 到 OnReleased 之间有效
   gst::Timer fallback_;
-  gst::Timer stall_check_;
+  // 断流收尾线程（split_on_gap > 0 时在 OnCreated 启动，OnReleased 回收）。
+  std::thread stall_worker_;
+  std::mutex stall_mutex_;
+  std::condition_variable stall_wakeup_;
+  bool stall_stop_ = false;  // stall_mutex_ 保护
 };
 
 // 分段事件对应的消息事件（dsf::ds::RecordingMessage 的输入）；source_id 与 branch 取自 options。
