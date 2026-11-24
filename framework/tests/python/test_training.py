@@ -91,6 +91,15 @@ class TrainingTestCase(unittest.TestCase):
     def spec(self):
         return spec.load(self.repo, "m")
 
+    def set_mask(self, mask: str):
+        """写一行 data.mask（流式映射）：替换已有的，没有时写在 data.ignore_classes 之后。"""
+        path = spec.path(self.repo, "m")
+        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = [line for line in lines if not line.startswith("  mask:")]
+        at = next(i for i, line in enumerate(lines) if line.startswith("  ignore_classes:"))
+        lines.insert(at + 1, f"  mask: {mask}")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
     def train(self, *argv):
         stdout, stderr = io.StringIO(), io.StringIO()
         with redirect_stdout(stdout), redirect_stderr(stderr):
@@ -468,6 +477,93 @@ class PrepareTest(TrainingTestCase):
         self.import_(self.tmp / "other")
         with self.assertRaisesRegex(TrainError, "no checked images in batch-01"):
             self.prepare()
+
+
+class MaskTest(TrainingTestCase):
+    """data.mask（docs/training.md §6.1）：忽略标签与过小的框在视图中涂灰，既不是目标也不是背景。"""
+    SIGN = [1345.79, 456.12, 1379.87, 491.62]   # LABELED 中的标志牌，短边约 34px
+
+    def setUp(self):
+        super().setUp()
+        image(self.raw / "a/f_0.jpg", "red")
+        image(self.raw / "a/f_1.jpg", "blue")
+        self.shapes = [
+            {"label": "标志牌(圆牌)", "points": [[100, 100], [300, 260]], "shape_type": "rectangle"},
+            {"label": "龙门架A", "points": [[600, 600], [620, 625]], "shape_type": "rectangle"},    # 短边 20
+            {"label": "忽略", "points": [[250, 200], [400, 300]], "shape_type": "rectangle"}]     # 压在标志牌上
+        annotation(self.raw / "a/f_0.json", LABELED, checked=True, shapes=self.shapes)
+        annotation(self.raw / "a/f_1.json", LABELED, checked=True)
+        self.import_(self.raw)
+
+    def prepare(self):
+        return dataset.prepare(self.repo, self.root, self.spec())
+
+    def test_mask_labels_and_small_boxes_are_grayed_and_left_out(self):
+        self.set_mask("{classes: [忽略], min_size: 32}")
+        result = self.prepare()
+        samples = {s["image"]: s for s in result.manifest["samples"]}
+        self.assertEqual([o["box"] for o in samples["f_0.jpg"]["objects"]], [[100, 100, 300, 260]])
+        self.assertEqual(samples["f_0.jpg"]["masked"], [[600, 600, 620, 625], [250, 200, 400, 300]])
+        self.assertEqual([o["box"] for o in samples["f_1.jpg"]["objects"]], [self.SIGN])   # 34px ≥ 32
+        self.assertNotIn("masked", samples["f_1.jpg"])
+        self.assertEqual(result.ignored_shapes, {"boxes masked as 忽略 (data.mask.classes)": 1,
+                                                 "boxes masked for a shorter side below 32px (data.mask.min_size)": 1})
+        self.assertIn("  ignored 1 boxes masked as 忽略 (data.mask.classes)", dataset.report(result, self.spec()))
+
+        from PIL import Image
+        view = result.directory / paths.VIEW / "ultralytics/images"
+        grayed = view / samples["f_0.jpg"]["split"] / "batch-01__f_0.jpg"
+        self.assertNotEqual(grayed.stat().st_ino, (self.source() / "f_0.jpg").stat().st_ino)
+        with Image.open(grayed) as picture:
+            self.assertEqual(picture.size, (1920, 1080))
+            pixel = lambda x, y: picture.getpixel((x, y))
+            # JPEG 按 8×8 块（色度 16×16）编码，边缘几个像素会互相渗透：只看离边缘远的点。
+            for x, y in ((610, 612), (360, 250), (330, 285)):          # 涂灰：小框，忽略框伸出标志牌的部分
+                self.assertTrue(all(abs(v - 114) <= 6 for v in pixel(x, y)), (x, y, pixel(x, y)))
+            for x, y in ((275, 230), (150, 150), (50, 50), (650, 660)):  # 原样：标志牌内（与忽略框重叠处）与框外
+                red, green, blue = pixel(x, y)
+                self.assertTrue(red > 240 and green < 15 and blue < 15, (x, y, pixel(x, y)))
+        linked = view / samples["f_1.jpg"]["split"] / "batch-01__f_1.jpg"
+        self.assertEqual(linked.stat().st_ino, (self.source() / "f_1.jpg").stat().st_ino)   # 没有涂灰的仍是链接
+        self.assertEqual(paths.sha256(self.source() / "f_0.jpg"), samples["f_0.jpg"]["sha256"])
+
+        self.set_mask("{min_size: 40}")   # 只按尺寸：忽略标签不再被接受，f_1 的 34px 标志牌被涂灰
+        with self.assertRaisesRegex(TrainError, "batch-01/f_0.jpg: unknown class '忽略'"):
+            self.prepare()
+
+    def test_mask_labels_are_offered_in_the_labeling_files(self):
+        self.set_mask("{classes: [忽略, 待定]}")
+        self.set_data(ignore_classes=[])
+        labeling.generate(self.repo, self.root, "batch-01")
+        self.assertEqual(read_lines(self.source() / "m.classes.txt"), [*CLASSES, "忽略", "待定"])
+        document = json.loads((self.source() / "m.attributes.json").read_text(encoding="utf-8"))
+        self.assertEqual((document["忽略"], document["待定"]), ({}, {}))
+
+    def test_a_mask_with_nothing_to_mask_keeps_the_dataset(self):
+        annotation(self.source() / "f_0.json", LABELED, checked=True)
+        first = self.prepare().dataset_id
+        self.set_mask("{classes: [忽略], min_size: 16}")
+        again = self.prepare()
+        self.assertEqual((again.dataset_id, again.reused), (first, True))
+
+    def test_invalid_masks_are_spec_errors(self):
+        for mask, message in (("[忽略]", "data.mask must be a mapping"),
+                              ("{classes: [龙门架A]}", "data.mask.classes must list labels that are neither"),
+                              ("{classes: [待定]}", "data.mask.classes must list labels that are neither"),
+                              ("{min_size: 0}", "data.mask.min_size must be an integer >= 1"),
+                              ("{min_size: 1.5}", "data.mask.min_size must be an integer >= 1"),
+                              ("{size: 3}", "data.mask: unknown keys size")):
+            path = spec.path(self.repo, "m")
+            saved = path.read_text(encoding="utf-8")
+            self.set_mask(mask)
+            with self.assertRaisesRegex(TrainError, message):
+                self.spec()
+            path.write_text(saved, encoding="utf-8")
+
+    def test_a_mask_label_cannot_become_a_class(self):
+        self.set_mask("{classes: [忽略]}")
+        with self.assertRaisesRegex(TrainError, "忽略 is in data.mask.classes of m: remove it from there first"):
+            update.add(self.repo, self.root, self.spec(), "忽略")
 
 
 class ClassDiffTest(unittest.TestCase):
@@ -1051,6 +1147,17 @@ class DetectErrorsTest(RunTestCase):
         self.assertFalse((self.root / "reviews" / name).exists())
         self.assertIn("--conf must be in (0, 1]", self.train("eval", "m", run, "--errors", "--conf", "0")[2])
         self.assertIn("--split and --conf go with --errors", self.train("eval", "m", run, "--conf", "0.5")[2])
+
+    def test_predictions_on_masked_boxes_are_not_extra(self):
+        # 标志牌短边约 34px：涂灰后不再是标注框；推理用的是原图，模型照样在那里给出 0.9，不算多检。
+        self.set_mask("{min_size: 40}")
+        self.dataset_id = dataset.prepare(self.repo, self.root, self.spec()).dataset_id
+        self.assertEqual(self.train("run", "m")[0], 0)
+        run = self.only_run()
+        code, out, err = self.train("eval", "m", run, "--errors")
+        self.assertEqual(code, 0, err)
+        document = json.loads((self.root / "runs/m" / run / "eval" / self.dataset_id / "errors-test.json").read_text())
+        self.assertEqual({(e["kind"], e["predicted"][0]["label"]) for e in document["errors"]}, {("extra", "龙门架A")})
 
 
 class ItemReviewTest(RunTestCase):

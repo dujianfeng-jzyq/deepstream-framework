@@ -4,8 +4,9 @@
   NAME                         任务名，即 model.yaml 的 task
   source_labels(spec)          来源中必须存在的标签（类别依赖，§15.1）：检测是 classes，二级分类是 cascade.classes
   samples(annotation, spec, ignore)
-                               从一份已检查的标注解读出对象（丢弃 ignore 中的标签），返回 (objects, problems, ignored)，
-                               ignored 是不收入的形状按原因（给人看的短语）计数
+                               从一份已检查的标注解读出对象（丢弃 ignore 中的标签），返回 (objects, problems, ignored,
+                               masked)，ignored 是不收入的形状按原因（给人看的短语）计数，masked 是视图中涂灰的
+                               像素框（data.mask，只有检测有）
   manifest_fields(spec)        数据集清单中除样本外决定训练结果的规格字段（进入数据集标识）
   statistics(samples, spec)    数据集报告中每个划分的统计（类别 → 实例数）
   consistency_inputs(root, samples, spec, limit)

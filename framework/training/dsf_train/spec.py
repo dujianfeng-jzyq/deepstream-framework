@@ -254,6 +254,8 @@ def _check_training(spec: dict) -> list[str]:
             problems.append("data.ignore_classes is per head in a multi-head model: heads[].ignore_classes")
     elif not isinstance(ignore, list) or set(ignore) & set(spec["classes"]):
         problems.append("data.ignore_classes must be a list of names that are not classes")
+    if "mask" in data:
+        problems += _check_mask(spec, data, task)
     split = data.get("split")
     if not isinstance(split, dict) or not isinstance(split.get("seed"), int):
         problems.append("data.split must give an integer seed")
@@ -261,6 +263,27 @@ def _check_training(spec: dict) -> list[str]:
         fractions = [split.get("val"), split.get("test")]
         if not all(isinstance(v, (int, float)) and 0 <= v < 1 for v in fractions) or sum(fractions) >= 1:
             problems.append("data.split val and test must be fractions whose sum is below 1")
+    return problems
+
+
+def _check_mask(spec: dict, data: dict, task) -> list[str]:
+    """data.mask（docs/training.md §6.1）：视图中涂灰的框。只有检测有：二级分类的样本是框的裁剪，没有背景。"""
+    mask = data["mask"]
+    if task is not None and task.NAME != "detect":
+        return ["data.mask is only for detect models"]
+    if not isinstance(mask, dict):
+        return ["data.mask must be a mapping: {classes: [<labels>], min_size: <pixels>}"]
+    problems = []
+    unknown = sorted(set(mask) - {"classes", "min_size"})
+    if unknown:
+        problems.append(f"data.mask: unknown keys {', '.join(map(str, unknown))}")
+    names = mask.get("classes", [])
+    ignore = data.get("ignore_classes") if isinstance(data.get("ignore_classes"), list) else []
+    if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names) or \
+            len(set(names)) != len(names) or set(names) & set(spec.get("classes") or []) or set(names) & set(ignore):
+        problems.append("data.mask.classes must list labels that are neither classes nor in data.ignore_classes")
+    if "min_size" in mask and not (_integer(mask["min_size"]) and mask["min_size"] >= 1):
+        problems.append("data.mask.min_size must be an integer >= 1 (pixels of the source image)")
     return problems
 
 

@@ -23,27 +23,39 @@ CONSISTENCY = {"compare_conf": 0.05, "class_conf": 0.25, "max_box_diff": 0.5, "m
 KEPT_IOU = 0.5
 
 
-def samples(annotation: Annotation, spec: dict, ignore: set[str]) -> tuple[list[dict], list[str], Counter]:
-    """返回 (对象, 问题, 不收入的形状按原因计数)。对象的 box 是像素坐标 [x1, y1, x2, y2]。
-    ignore 中的标签丢弃（来源中本模型不用的类别与 data.ignore_classes），其余不在 classes 中的标签是错误。"""
+def samples(annotation: Annotation, spec: dict, ignore: set[str]) -> tuple[list[dict], list[str], Counter, list]:
+    """返回 (对象, 问题, 不收入的形状按原因计数, 涂灰的框)。对象与涂灰的框都是像素坐标 [x1, y1, x2, y2]。
+    ignore 中的标签丢弃（来源中本模型不用的类别与 data.ignore_classes），其余不在 classes 中的标签是错误。
+    data.mask（§6.1）的框不收入也不当背景：data.mask.classes 的标签，以及短边小于 data.mask.min_size 的类别框。
+    data.mask.classes 先于 ignore 判断：来源的类别表中可以有它们。"""
     classes = {name: index for index, name in enumerate(spec["classes"])}
-    objects, problems, ignored = [], [], Counter()
+    mask = spec["data"].get("mask") or {}
+    mask_classes, min_size = set(mask.get("classes") or []), mask.get("min_size", 0)
+    objects, problems, ignored, masked = [], [], Counter(), []
     for shape in annotation.shapes:
         if shape.shape_type != SHAPE:
             ignored[f"{shape.shape_type or '(none)'} shapes (not used by task {NAME})"] += 1  # 同一来源可能还服务于分割等任务
             continue
-        if shape.label in ignore:
-            continue
-        if shape.label not in classes:
-            problems.append(f"unknown class {shape.label!r}")
-            continue
+        if shape.label not in mask_classes:
+            if shape.label in ignore:
+                continue
+            if shape.label not in classes:
+                problems.append(f"unknown class {shape.label!r}")
+                continue
         box, problem = rectangle(shape, annotation)
         if problem:
             problems.append(problem)
             continue
-        objects.append({"class": classes[shape.label], "box": box,
-                        "difficult": shape.difficult, "attributes": dict(sorted(shape.attributes.items()))})
-    return objects, problems, ignored
+        if shape.label in mask_classes:
+            masked.append(box)
+            ignored[f"boxes masked as {shape.label} (data.mask.classes)"] += 1
+        elif min(box[2] - box[0], box[3] - box[1]) < min_size:
+            masked.append(box)
+            ignored[f"boxes masked for a shorter side below {min_size}px (data.mask.min_size)"] += 1
+        else:
+            objects.append({"class": classes[shape.label], "box": box,
+                            "difficult": shape.difficult, "attributes": dict(sorted(shape.attributes.items()))})
+    return objects, problems, ignored, masked
 
 
 def rectangle(shape, annotation: Annotation) -> tuple[list[float], str]:

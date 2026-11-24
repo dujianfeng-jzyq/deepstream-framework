@@ -430,7 +430,8 @@ def _detect_errors(root, spec, backend, weights, options, manifest, split_name, 
         predicted = [{**p, "box": [min(max(p["box"][0], 0.0), width), min(max(p["box"][1], 0.0), height),
                                    min(max(p["box"][2], 0.0), width), min(max(p["box"][3], 0.0), height)]}
                      for p in predicted]
-        ignored = _ignored_boxes(path, ignore) if ignore else []
+        # 涂灰的框在评估视图中看不到，这里推理的是来源原图：与它们重叠的预测同样不算多检。
+        ignored = (_ignored_boxes(path, ignore) if ignore else []) + sample.get("masked", [])
         for item in task.mismatches(sample["objects"], ignored, predicted, conf):
             labeled = sample["objects"][item["labeled"]] if item["labeled"] is not None else None
             entry = {"source": sample["source"], "image": sample["image"], "split": split_name,

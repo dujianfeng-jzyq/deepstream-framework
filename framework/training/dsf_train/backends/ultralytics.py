@@ -99,12 +99,15 @@ def _class_dir(index: int) -> str:
 def _write_detect_view(manifest: dict, root: Path, view: Path, location: Path) -> None:
     """YOLO 检测格式：images/<划分>/ 硬链接到来源图像，labels/<划分>/ 每行 `类别 cx cy w h`（归一化）。
     负样本写空的标签文件。视图写在 view，data.yaml 指向它最终所在的 location。
+    有涂灰框（data.mask）的图像写一份涂灰的副本：训练、验证与测试评估都看不到这些区域，它们既不是目标也不是背景。
     Ultralytics 会就地重写的图像复制而不链接：否则重写经硬链接改动来源，来源的 sha256 不再与导入记录一致。"""
     for sample in manifest["samples"]:
         name = sample_name(sample)
         source = paths.source_dir(root, sample["source"]) / sample["image"]
         target = view / "images" / sample["split"] / name
-        if _rewritten_by_ultralytics(source):
+        if sample.get("masked"):
+            media.masked_copy(source, target, sample["masked"], [item["box"] for item in sample["objects"]])
+        elif _rewritten_by_ultralytics(source):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
         else:

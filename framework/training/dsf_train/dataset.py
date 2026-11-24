@@ -1,7 +1,7 @@
 """train prepare：从来源中已检查的标注生成不可变的数据集（docs/training.md §6）。
 
 datasets/<模型>/<数据集标识>/
-  manifest.json   每个样本的来源、图像、sha256、尺寸、采集组、划分与解读后的对象；标识 = 它的摘要
+  manifest.json   每个样本的来源、图像、sha256、尺寸、采集组、划分、解读后的对象与涂灰的框；标识 = 它的摘要
   view/<后端>/     后端需要的目录格式（硬链接到来源图像）
 素材、标注与划分参数都不变时标识不变，已有的数据集直接复用。
 """
@@ -77,13 +77,16 @@ def prepare(repo: Path, root: Path, spec: dict) -> Result:
                 problems.append(f"{where}: the annotation is for a {annotation.width}x{annotation.height} image, "
                                 f"the image is {info['width']}x{info['height']}")
                 continue
-            objects, found, other_shapes = task.samples(annotation, spec, ignore)
+            objects, found, other_shapes, masked = task.samples(annotation, spec, ignore)
             problems += [f"{where}: {problem}" for problem in found]
             ignored.update(other_shapes)
-            samples.append({"source": source, "image": name, "sha256": info["sha256"],
-                            "width": info["width"], "height": info["height"], "group": info["group"],
-                            "split": split.assign(info["group"], params["seed"], params["val"], params["test"]),
-                            "objects": objects})
+            sample = {"source": source, "image": name, "sha256": info["sha256"],
+                      "width": info["width"], "height": info["height"], "group": info["group"],
+                      "split": split.assign(info["group"], params["seed"], params["val"], params["test"]),
+                      "objects": objects}
+            if masked:  # 只在有涂灰的框时写：不用 data.mask 的数据集标识不变
+                sample["masked"] = masked
+            samples.append(sample)
     if problems:
         listed = "\n  ".join(problems[:MAX_LISTED])
         more = f"\n  … and {len(problems) - MAX_LISTED} more" if len(problems) > MAX_LISTED else ""

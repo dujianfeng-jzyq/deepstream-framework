@@ -83,6 +83,28 @@ def letterbox(path: Path, width: int, height: int):
     return numpy.asarray(canvas, dtype=numpy.float32).transpose(2, 0, 1) / 255.0
 
 
+def masked_copy(source: Path, target: Path, boxes: list[list[float]], keep: list[list[float]]) -> None:
+    """把 boxes（像素坐标 [x1, y1, x2, y2]，向外取整）涂成 LETTERBOX_FILL 后写到 target，keep 中的框（目标）
+    即使与它们重叠也保持原样。格式与来源相同；JPEG 沿用来源的量化表与色度抽样，未涂的部分只多一次同表的重新编码。"""
+    import math
+    Image = _pillow()
+    from PIL import ImageDraw
+    with Image.open(source) as image:
+        image.load()
+        mask = Image.new("L", image.size, 0)
+        draw = ImageDraw.Draw(mask)
+        for value, rectangles in ((255, boxes), (0, keep)):
+            for x1, y1, x2, y2 in rectangles:
+                draw.rectangle((math.floor(x1), math.floor(y1), math.ceil(x2) - 1, math.ceil(y2) - 1), fill=value)
+        fill = Image.new("RGB", image.size, LETTERBOX_FILL).convert(image.mode)
+        image.paste(fill, (0, 0), mask)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if image.format == "JPEG":
+            image.save(target, format="JPEG", quality="keep", subsampling="keep")
+        else:
+            image.save(target, format=image.format)
+
+
 def crop(path: Path, box: list[float], width: int, height: int):
     """裁出 box（像素坐标 [x1, y1, x2, y2]）并拉伸到网络输入尺寸，返回 RGB 的 Pillow 图像。
     二级 nvinfer（process-mode=2）把目标框原样缩放到网络输入、不保持宽高比也不外扩，训练样本按同样的方式生成。"""

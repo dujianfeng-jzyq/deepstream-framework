@@ -240,6 +240,8 @@ def add(repo: Path, root: Path, spec: dict, name: str, from_class: str | None = 
         raise TrainError(f"invalid class name {name!r}")
     if name in spec["classes"]:
         raise TrainError(f"{spec['id']} already has a class {name}")
+    if name in ((spec["data"].get("mask") or {}).get("classes") or []):
+        raise TrainError(f"{name} is in data.mask.classes of {spec['id']}: remove it from there first")
     if from_class is not None and from_class not in spec["classes"]:
         raise TrainError(f"--from must name a class of {spec['id']}")
     own = spec["data"]["sources"]

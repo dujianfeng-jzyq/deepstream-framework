@@ -113,11 +113,11 @@ def source_labels(spec: dict) -> list[str]:
     return spec["cascade"]["classes"]
 
 
-def samples(annotation: Annotation, spec: dict, ignore: set[str]) -> tuple[list[dict], list[str], Counter]:
-    """返回 (对象, 问题, 不收入的框按原因计数)。对象是父类别框的裁剪：box 为像素坐标，class 为属性值的类别号。
+def samples(annotation: Annotation, spec: dict, ignore: set[str]) -> tuple[list[dict], list[str], Counter, list]:
+    """返回 (对象, 问题, 不收入的框按原因计数, 涂灰的框：二级分类没有，总是空)。对象是父类别框的裁剪：box 为像素坐标，class 为属性值的类别号。
     ignore 是本模型不用的标签（来源中的其他类别）；data.ignore_classes 是不收入的属性值（例如“未知”）。"""
     if multihead(spec):
-        return _head_samples(annotation, spec, ignore)
+        return (*_head_samples(annotation, spec, ignore), [])
     classes = {name: index for index, name in enumerate(spec["classes"])}
     parents = set(source_labels(spec))
     settings = from_parent(spec)
@@ -152,7 +152,7 @@ def samples(annotation: Annotation, spec: dict, ignore: set[str]) -> tuple[list[
             ignored[f"boxes smaller than {min_size} px (data.from_parent.min_size)"] += 1
             continue
         objects.append({"class": classes[value], "box": box, "parent": shape.label, "difficult": shape.difficult})
-    return objects, problems, ignored
+    return objects, problems, ignored, []
 
 
 def _head_samples(annotation: Annotation, spec: dict, ignore: set[str]) -> tuple[list[dict], list[str], Counter]:

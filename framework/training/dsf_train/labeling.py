@@ -1,6 +1,6 @@
 """来源中给 X-AnyLabeling 的文件：每个检测模型一对（docs/training.md §5.2）。
 
-  sources/<来源>/<模型>.classes.txt       模型的类别，载入为预设类别
+  sources/<来源>/<模型>.classes.txt       模型的类别，后接 data.mask.classes（涂灰的标签），载入为预设类别
   sources/<来源>/<模型>.attributes.json   形状属性文件：模型的二级模型的属性，以及标注中已有的属性
 
 二级模型没有自己的文件：它的类别是父模型框上的属性值，标注时载入父模型的一对文件，一次看全全部属性。
@@ -16,6 +16,7 @@ X-AnyLabeling 同一时间只载入一个属性文件，文件中没有的属性
 - 属性按（类别, 属性）区分：不同类别上的同名属性（例如两种资产上都有的“破损”）各有各的取值。同一类别上的
   同名属性是同一个属性：在它上面声明这个属性的模型必须给出相同的取值，取值再并上这个类别的框上出现过的。
 - 模型的每个类别都有一项，没有属性的类别是空项：X-AnyLabeling 4.0.6 要求属性文件列出全部类别。
+  涂灰的标签（data.mask.classes）在类别文件中排在模型类别之后，属性文件中同样各有一项。
 
 格式（X-AnyLabeling 的 shape-level 属性文件）：{类别: {属性: [取值…]}, "__widget_types__": {类别: {属性: 控件}}}。
 """
@@ -140,8 +141,10 @@ def generate(repo: Path, root: Path, source: str) -> Result:
     wanted = owners(models, source)
     for model_id in wanted:
         classes = models[model_id]["classes"]
+        mask = (models[model_id]["data"].get("mask") or {}).get("classes") or []
+        labels = [*classes, *mask]
         document, widgets = {}, {}
-        for label in classes:  # 按模型类别的顺序
+        for label in labels:  # 按模型类别的顺序，涂灰的标签在后
             # 没有属性的类别也写一个空项：X-AnyLabeling 4.0.6 要求属性文件列出全部类别，缺项的类别在工具中出错。
             names = sorted(declared[model_id].get(label, set()) | carried.get(label, set()))
             document[label] = {a: vocabulary[(label, a)] for a in names}
@@ -158,7 +161,7 @@ def generate(repo: Path, root: Path, source: str) -> Result:
                     unexpected[(attribute, value)] += counts[(label, attribute, value)]
         unexpected = dict(unexpected)
         classes_path = directory / f"{model_id}{CLASSES_SUFFIX}"
-        classes_path.write_text("".join(f"{c}\n" for c in classes), encoding="utf-8")
+        classes_path.write_text("".join(f"{c}\n" for c in labels), encoding="utf-8")
         attributes_path = directory / f"{model_id}{ATTRIBUTES_SUFFIX}"
         paths.write_json(attributes_path, document)
         result.pairs.append(Pair(model_id, classes_path, attributes_path, document, mine, unexpected))
