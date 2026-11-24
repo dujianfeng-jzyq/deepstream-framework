@@ -531,6 +531,23 @@ class MaskTest(TrainingTestCase):
         with self.assertRaisesRegex(TrainError, "batch-01/f_0.jpg: unknown class '忽略'"):
             self.prepare()
 
+    def test_boxes_at_the_image_edge_are_masked(self):
+        self.shapes = [
+            {"label": "标志牌(圆牌)", "points": [[0, 300], [80, 380]], "shape_type": "rectangle"},       # 贴左边
+            {"label": "防撞桶", "points": [[1000, 1000], [1100, 1077]], "shape_type": "rectangle"},    # 离下边 3px
+            {"label": "龙门架A", "points": [[1800, 0], [1916, 60]], "shape_type": "rectangle"},       # 离右边 4px，贴上边
+            {"label": "标志牌(圆牌)", "points": [[4, 500], [100, 600]], "shape_type": "rectangle"}]   # 离左边 4px
+        annotation(self.source() / "f_0.json", LABELED, checked=True, shapes=self.shapes)
+        self.set_mask("{edge: 3}")
+        result = self.prepare()
+        sample = next(s for s in result.manifest["samples"] if s["image"] == "f_0.jpg")
+        self.assertEqual([o["box"] for o in sample["objects"]], [[4, 500, 100, 600]])
+        self.assertEqual(sample["masked"], [[0, 300, 80, 380], [1000, 1000, 1100, 1077], [1800, 0, 1916, 60]])
+        self.assertEqual(result.ignored_shapes, {"boxes masked for touching the image edge (data.mask.edge 3px)": 3})
+        self.set_mask("{edge: -1}")
+        with self.assertRaisesRegex(TrainError, "data.mask.edge must be an integer >= 0"):
+            self.spec()
+
     def test_mask_labels_are_offered_in_the_labeling_files(self):
         self.set_mask("{classes: [忽略, 待定]}")
         self.set_data(ignore_classes=[])

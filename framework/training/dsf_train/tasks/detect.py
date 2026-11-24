@@ -26,11 +26,12 @@ KEPT_IOU = 0.5
 def samples(annotation: Annotation, spec: dict, ignore: set[str]) -> tuple[list[dict], list[str], Counter, list]:
     """返回 (对象, 问题, 不收入的形状按原因计数, 涂灰的框)。对象与涂灰的框都是像素坐标 [x1, y1, x2, y2]。
     ignore 中的标签丢弃（来源中本模型不用的类别与 data.ignore_classes），其余不在 classes 中的标签是错误。
-    data.mask（§6.1）的框不收入也不当背景：data.mask.classes 的标签，以及短边小于 data.mask.min_size 的类别框。
+    data.mask（§6.1）的框不收入也不当背景：data.mask.classes 的标签，短边小于 data.mask.min_size 的类别框，
+    以及离图像边缘不超过 data.mask.edge 像素的类别框（被画面截断的目标）。
     data.mask.classes 先于 ignore 判断：来源的类别表中可以有它们。"""
     classes = {name: index for index, name in enumerate(spec["classes"])}
     mask = spec["data"].get("mask") or {}
-    mask_classes, min_size = set(mask.get("classes") or []), mask.get("min_size", 0)
+    mask_classes, min_size, edge = set(mask.get("classes") or []), mask.get("min_size", 0), mask.get("edge")
     objects, problems, ignored, masked = [], [], Counter(), []
     for shape in annotation.shapes:
         if shape.shape_type != SHAPE:
@@ -52,6 +53,10 @@ def samples(annotation: Annotation, spec: dict, ignore: set[str]) -> tuple[list[
         elif min(box[2] - box[0], box[3] - box[1]) < min_size:
             masked.append(box)
             ignored[f"boxes masked for a shorter side below {min_size}px (data.mask.min_size)"] += 1
+        elif edge is not None and (min(box[0], box[1]) <= edge or box[2] >= annotation.width - edge
+                                   or box[3] >= annotation.height - edge):
+            masked.append(box)
+            ignored[f"boxes masked for touching the image edge (data.mask.edge {edge}px)"] += 1
         else:
             objects.append({"class": classes[shape.label], "box": box,
                             "difficult": shape.difficult, "attributes": dict(sorted(shape.attributes.items()))})

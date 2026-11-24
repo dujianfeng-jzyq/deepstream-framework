@@ -272,9 +272,9 @@ def _check_mask(spec: dict, data: dict, task) -> list[str]:
     if task is not None and task.NAME != "detect":
         return ["data.mask is only for detect models"]
     if not isinstance(mask, dict):
-        return ["data.mask must be a mapping: {classes: [<labels>], min_size: <pixels>}"]
+        return ["data.mask must be a mapping: {classes: [<labels>], min_size: <pixels>, edge: <pixels>}"]
     problems = []
-    unknown = sorted(set(mask) - {"classes", "min_size"})
+    unknown = sorted(set(mask) - {"classes", "min_size", "edge"})
     if unknown:
         problems.append(f"data.mask: unknown keys {', '.join(map(str, unknown))}")
     names = mask.get("classes", [])
@@ -284,6 +284,8 @@ def _check_mask(spec: dict, data: dict, task) -> list[str]:
         problems.append("data.mask.classes must list labels that are neither classes nor in data.ignore_classes")
     if "min_size" in mask and not (_integer(mask["min_size"]) and mask["min_size"] >= 1):
         problems.append("data.mask.min_size must be an integer >= 1 (pixels of the source image)")
+    if "edge" in mask and not (_integer(mask["edge"]) and mask["edge"] >= 0):
+        problems.append("data.mask.edge must be an integer >= 0 (pixels of the source image)")
     return problems
 
 
