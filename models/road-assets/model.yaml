@@ -41,9 +41,12 @@ output_layout: xyxy-confidence-class_id
 # 数据集：训练根目录 sources/ 下的这些来源（X-AnyLabeling 标注）；标注中的其他类别名报错，
 # ignore_classes 中的丢弃。划分按采集组（导入时确定：同一视频、同一目录或同一文件名前缀）的哈希决定，
 # 加入新来源时已有样本的划分不变（docs/training.md §6）。
+# mask（§6.1）：标注规范 v2 §3.1 不标的目标涂灰，不当背景。忽略 = 被画面边缘截去一半以上等不标的目标，
+# 待定 = 看不清是不是关注类别；短边 <32px 的框缩放到 640 输入后约 11px，太小，不学。
 data:
   sources: [acceptance-trainval, acceptance-test]
-  ignore_classes: [待定]
+  ignore_classes: []
+  mask: {classes: [忽略, 待定], min_size: 32}
   split:
     val: 0.15
     test: 0.15
