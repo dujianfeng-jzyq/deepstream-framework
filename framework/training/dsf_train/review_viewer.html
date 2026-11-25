@@ -59,6 +59,12 @@
     background: var(--danger); color: #111; display: none; }
   .help { color: var(--muted); font-size: 12px; }
   .help summary { cursor: pointer; }
+  .multi { position: relative; }
+  .multi .menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 10; min-width: 220px; max-height: 70vh;
+    overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
+  .multi .menu label { display: flex; gap: 6px; align-items: center; color: var(--text); padding: 2px 0; white-space: nowrap; }
+  .multi .menu .count { color: var(--muted); margin-left: auto; padding-left: 12px; }
+  .multi .menu .row { margin-bottom: 4px; }
   .muted { color: var(--muted); font-size: 12px; }
   #edit .row.size { justify-content: space-between; gap: 10px; white-space: nowrap; }
   .hidden { display: none !important; }
@@ -72,7 +78,8 @@
     <span class="title" id="title">review</span>
     <span class="muted" id="progress"></span>
     <label>类型 <select id="f-kind"></select></label>
-    <label>类别 <select id="f-class"></select></label>
+    <div class="multi" id="f-class"><button id="f-class-button" title="可以勾选多个类别">类别：全部 ▾</button>
+      <div class="menu hidden" id="f-class-menu"></div></div>
     <label>划分 <select id="f-split"></select></label>
     <label><input type="checkbox" id="f-undecided" checked> 只看未决定</label>
     <span class="muted" id="position"></span>
@@ -166,7 +173,7 @@ async function load() {
     el.onchange = () => { refilter(); remember(); show(); };
   };
   options($("f-kind"), Object.keys(KINDS).filter((k) => data.items.some((i) => i.kind === k)));
-  options($("f-class"), [...new Set(data.items.map(labelOf))].sort());
+  classMenu([...new Set(data.items.map(labelOf))].sort());
   options($("f-split"), [...new Set(data.items.map((i) => i.split))]);
   $("f-undecided").onchange = () => { refilter(); remember(); show(); };
   $("e-label").add(new Option("（选择类别）", ""));  // 盲审的多检：类别由人选，不预填模型的答案
@@ -174,8 +181,11 @@ async function load() {
   // 刷新后回到上次的筛选与位置（按复核集分开记在浏览器里）
   const saved = JSON.parse(localStorage.getItem(storeKey()) || "null");
   if (saved) {
-    for (const [id, value] of [["f-kind", saved.kind], ["f-class", saved.label], ["f-split", saved.split]])
+    for (const [id, value] of [["f-kind", saved.kind], ["f-split", saved.split]])
       if ([...$(id).options].some((o) => o.value === value)) $(id).value = value;
+    const labels = saved.labels || (saved.label && saved.label !== "(all)" ? [saved.label] : []);
+    classes.clear(); for (const name of labels) if (classNames.includes(name)) classes.add(name);
+    syncClassMenu();
     $("f-undecided").checked = saved.undecided !== false;
   }
   refilter();
@@ -185,21 +195,59 @@ async function load() {
   show();
 }
 
+// 类别筛选：可以勾选多个，一个都不勾为全部
+const classes = new Set();
+let classNames = [];
+function classMenu(names) {
+  classNames = names;
+  const menu = $("f-class-menu"); menu.innerHTML = "";
+  const row = document.createElement("div"); row.className = "row";
+  // 快捷组：类别名“前缀(…)”中有两个以上类别共用的前缀（例如一个大类下的几种），从类别名推出，不写死任何类别
+  const prefixes = [...new Set(names.map((n) => n.split("(")[0]))]
+    .filter((p) => names.filter((n) => n.startsWith(`${p}(`)).length >= 2);
+  const quick = [["全部", () => []], ...prefixes.map((p) => [p, () => names.filter((n) => n.startsWith(`${p}(`))])];
+  for (const [text, pick] of quick) {
+    const b = document.createElement("button"); b.textContent = text;
+    b.onclick = () => { classes.clear(); for (const n of pick()) classes.add(n); syncClassMenu(); changed(); };
+    row.append(b, " ");
+  }
+  menu.append(row);
+  for (const name of names) {
+    const label = document.createElement("label"), box = document.createElement("input");
+    box.type = "checkbox"; box.value = name;
+    box.onchange = () => { box.checked ? classes.add(name) : classes.delete(name); box.blur(); syncClassMenu(); changed(); };
+    const count = document.createElement("span"); count.className = "count";
+    count.textContent = data.items.filter((i) => labelOf(i) === name).length;
+    label.append(box, name, count); menu.append(label);
+  }
+  $("f-class-button").onclick = (event) => { event.stopPropagation(); menu.classList.toggle("hidden"); };
+  menu.onclick = (event) => event.stopPropagation();
+  document.addEventListener("click", () => menu.classList.add("hidden"));
+  syncClassMenu();
+}
+function syncClassMenu() {
+  for (const box of $("f-class-menu").querySelectorAll("input")) box.checked = classes.has(box.value);
+  const picked = [...classes];
+  $("f-class-button").textContent = `类别：${!picked.length ? "全部" : picked.length === 1 ? picked[0] : `${picked.length} 个`} ▾`;
+  $("f-class-button").title = picked.length ? picked.join("、") : "可以勾选多个类别";
+}
+function changed() { refilter(); remember(); show(); }
+
 function storeKey() { return `review-viewer:${data.name}`; }
 function remember() {
-  localStorage.setItem(storeKey(), JSON.stringify({ kind: $("f-kind").value, label: $("f-class").value,
+  localStorage.setItem(storeKey(), JSON.stringify({ kind: $("f-kind").value, labels: [...classes],
     split: $("f-split").value, undecided: $("f-undecided").checked, item: order.length ? item().id : null }));
 }
 
 function labelOf(it) { return it.labeled ? it.labeled.label : it.predicted[0].label; }
 
 function refilter() {
-  const kind = $("f-kind").value, label = $("f-class").value, split = $("f-split").value;
+  const kind = $("f-kind").value, split = $("f-split").value;
   const undecided = $("f-undecided").checked;
   const current = order.length ? order[position] : null;
   order = data.items.map((_, i) => i).filter((i) => {
     const it = data.items[i];
-    return (kind === "(all)" || it.kind === kind) && (label === "(all)" || labelOf(it) === label)
+    return (kind === "(all)" || it.kind === kind) && (!classes.size || classes.has(labelOf(it)))
       && (split === "(all)" || it.split === split) && (!undecided || !decisionOf(it) || i === current);
   });
   position = Math.max(0, order.indexOf(current));
@@ -500,7 +548,7 @@ async function revert() {
   if (!response.ok) return toast(result.error || "撤销失败");
   data.decisions = result.decisions; data.applied = result.applied;
   const index = data.items.findIndex((i) => i.id === last.id);
-  if (!order.includes(index)) { $("f-kind").value = $("f-class").value = $("f-split").value = "(all)"; refilter(); }
+  if (!order.includes(index)) { $("f-kind").value = $("f-split").value = "(all)"; classes.clear(); syncClassMenu(); refilter(); }
   position = order.indexOf(index); show();
 }
 
