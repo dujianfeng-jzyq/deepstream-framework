@@ -148,16 +148,22 @@ def corrections(predicted: list[dict], annotation: Annotation, label: str | None
 GROUP_IOU = 0.5     # 不同类别的预测重叠到这个程度视为模型对同一个目标给出的几个类别
 MATCH_IOU = 0.5     # 候选组与标注框配对
 LOOSE_IOU = 0.3     # 配不上的组与标注框重叠到这个程度为“框不准”
+COVERED = 0.5       # 预测有这么多面积落在忽略、涂灰的框里，就算落在它上面
 CANDIDATE_FLOOR = 0.01  # 推理保留的最低分数：漏检项附带低于 --conf 的最高同类候选
 
 
-def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: list[dict], conf: float) -> list[dict]:
-    """一张图片上预测与标注的不一致。labeled 是标注框 [{"class", "box"}]，ignored 是 data.ignore_classes 的框，
+def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: list[dict], conf: float,
+               min_size: float = 0) -> list[dict]:
+    """一张图片上预测与标注的不一致。labeled 是标注框 [{"class", "box"}]，ignored 是 data.ignore_classes 与涂灰的框，
     predictions 是按类别分别做 NMS 的预测 [{"class", "box", "score"}]（可以含低于 conf 的低分候选）。
+    min_size 是 data.mask.min_size：短边小于它的目标不必标，这样的预测不列为多检。
     返回 [{"kind", "score", "labeled": 标注框的下标或 None, "predicted": [预测，按分数从高到低], "candidate"}]，
     kind 为 class、duplicate、loose、extra、missed；score 是模型的反对程度；candidate 只用于漏检。"""
     confident = sorted((p for p in predictions if p["score"] >= conf), key=lambda p: -p["score"])
-    confident = [p for p in confident if all(_iou(p["box"], box) < MATCH_IOU for box in ignored)]
+    # 落在忽略、涂灰的框上的预测不参与配对：IoU 达到 MATCH_IOU，或者一半以上的面积在框里（小框错开几个像素
+    # IoU 就低于 MATCH_IOU）
+    confident = [p for p in confident
+                 if all(_iou(p["box"], box) < MATCH_IOU and _covered(p["box"], box) < COVERED for box in ignored)]
     # 候选组：按分数从高到低，与某组最高的框重叠到 GROUP_IOU 的并入该组。按类别 NMS 之后同一类别仍可能留下
     # 重叠的框（后端的 NMS 阈值高于 GROUP_IOU），组内每个类别只保留分数最高的一个。
     groups: list[list[dict]] = []
@@ -198,7 +204,8 @@ def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: lis
             group = free_groups[i]
             found.append({"kind": "loose", "score": group[0]["score"], "labeled": j, "predicted": group})
     for i, group in enumerate(free_groups):
-        if i not in loose_groups:
+        box = group[0]["box"]
+        if i not in loose_groups and min(box[2] - box[0], box[3] - box[1]) >= min_size:
             found.append({"kind": "extra", "score": group[0]["score"], "labeled": None, "predicted": group})
     # 漏检的候选只取低于 conf 的预测：高于它的都已在某个组中，配给了别的框（例如同一目标上重复的标注框，
     # 那正是要人看的），不能说明模型看到了这一个。
@@ -214,6 +221,14 @@ def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: lis
 def _box(points) -> list[float]:
     xs, ys = [p[0] for p in points], [p[1] for p in points]
     return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def _covered(box: list[float], by: list[float]) -> float:
+    """box 的面积中落在 by 里的比例。"""
+    w = min(box[2], by[2]) - max(box[0], by[0])
+    h = min(box[3], by[3]) - max(box[1], by[1])
+    area = (box[2] - box[0]) * (box[3] - box[1])
+    return w * h / area if w > 0 and h > 0 and area > 0 else 0.0
 
 
 def _iou(a: list[float], b: list[float]) -> float:

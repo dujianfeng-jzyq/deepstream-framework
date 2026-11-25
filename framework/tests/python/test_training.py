@@ -1362,9 +1362,9 @@ class DetectMismatchTest(unittest.TestCase):
     """预测与标注的配对（docs/training.md §16.1）。类别 0、1、2；框单位为像素。"""
     A, B = 0, 1
 
-    def run_(self, labeled, predictions, ignored=(), conf=0.25):
+    def run_(self, labeled, predictions, ignored=(), conf=0.25, min_size=0):
         found = detect.mismatches([{"class": c, "box": b} for c, b in labeled], list(ignored),
-                                  [{"class": c, "box": b, "score": s} for c, b, s in predictions], conf)
+                                  [{"class": c, "box": b, "score": s} for c, b, s in predictions], conf, min_size)
         return [(f["kind"], round(f["score"], 4), f["labeled"], [(p["class"], p["score"]) for p in f["predicted"]],
                  f.get("candidate")) for f in found]
 
@@ -1398,6 +1398,20 @@ class DetectMismatchTest(unittest.TestCase):
 
     def test_predictions_on_ignored_boxes_are_not_extra(self):
         self.assertEqual(self.run_([], [(self.A, self.BOX, 0.9)], ignored=[self.NEAR]), [])
+
+    def test_a_small_prediction_mostly_on_an_ignored_box_is_not_extra(self):
+        # 16px 的涂灰框与错开 4px 的 17px 预测：IoU 只有约 0.43，但预测大半落在框里
+        self.assertEqual(self.run_([], [(self.A, [982, 492, 999, 509], 0.6)], ignored=[[986, 496, 1002, 513]]), [])
+        # 大框里的一个小涂灰框不能遮住整个预测
+        self.assertEqual(len(self.run_([], [(self.A, self.BOX, 0.9)], ignored=[[0, 0, 20, 20]])), 1)
+
+    def test_predictions_smaller_than_min_size_are_not_extra(self):
+        self.assertEqual(self.run_([], [(self.A, [0, 0, 31, 60], 0.9)], min_size=32), [])
+        self.assertEqual(self.run_([], [(self.A, [0, 0, 32, 60], 0.9)], min_size=32),
+                         [("extra", 0.9, None, [(self.A, 0.9)], None)])
+        # 小于 min_size 的预测仍然参与配对：它与标注框配上时照常判错类
+        self.assertEqual(self.run_([(self.A, [0, 0, 20, 20])], [(self.B, [0, 0, 20, 20], 0.8)], min_size=32),
+                         [("class", 0.8, 0, [(self.B, 0.8)], None)])
 
     def test_a_same_class_overlap_left_by_the_nms_stays_in_its_group(self):
         self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, self.BOX, 0.9), (self.A, [0, 0, 100, 150], 0.5)]),

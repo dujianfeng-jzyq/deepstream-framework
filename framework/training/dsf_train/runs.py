@@ -421,6 +421,7 @@ def _detect_errors(root, spec, backend, weights, options, manifest, split_name, 
     samples = [sample for sample in manifest["samples"] if sample["split"] == split_name]
     classes = spec["classes"]
     ignore = set(spec["data"].get("ignore_classes") or [])
+    min_size = (spec["data"].get("mask") or {}).get("min_size", 0)   # 来源像素，与预测框相同
     images = [paths.source_dir(root, sample["source"]) / sample["image"] for sample in samples]
     predictions = backend.predict("detect", weights, images, options, min(conf, task.CANDIDATE_FLOOR),
                                   root / paths.PRETRAINED, agnostic=False)
@@ -432,7 +433,7 @@ def _detect_errors(root, spec, backend, weights, options, manifest, split_name, 
                      for p in predicted]
         # 涂灰的框在评估视图中看不到，这里推理的是来源原图：与它们重叠的预测同样不算多检。
         ignored = (_ignored_boxes(path, ignore) if ignore else []) + sample.get("masked", [])
-        for item in task.mismatches(sample["objects"], ignored, predicted, conf):
+        for item in task.mismatches(sample["objects"], ignored, predicted, conf, min_size):
             labeled = sample["objects"][item["labeled"]] if item["labeled"] is not None else None
             entry = {"source": sample["source"], "image": sample["image"], "split": split_name,
                      "kind": item["kind"], "score": round(item["score"], 4),
