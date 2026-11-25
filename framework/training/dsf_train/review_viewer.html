@@ -536,6 +536,7 @@ async function decide(decision) {
   if (blindNow && decision) {  // 显示预测，可以改；按 → 继续
     revealed.add(it.id); panel(); draw(); toast("已记下，模型的答案已显示：可以改，按 → 继续", true); return;
   }
+  if (!decision) { panel(); draw(); return; }   // 清除决定：留在这一项
   next();
 }
 
@@ -547,8 +548,11 @@ async function revert() {
   const result = await response.json();
   if (!response.ok) return toast(result.error || "撤销失败");
   data.decisions = result.decisions; data.applied = result.applied;
+  // 筛选不变：撤销的项（“只看未决定”时它已不在列表里）重新排进列表；不符合当前筛选的也临时排进来，
+  // 下次重新筛选时才去掉
   const index = data.items.findIndex((i) => i.id === last.id);
-  if (!order.includes(index)) { $("f-kind").value = $("f-split").value = "(all)"; classes.clear(); syncClassMenu(); refilter(); }
+  refilter();
+  if (!order.includes(index)) { order.push(index); order.sort((a, b) => a - b); }
   position = order.indexOf(index); show();
 }
 
