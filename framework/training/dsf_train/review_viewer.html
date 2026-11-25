@@ -93,7 +93,7 @@
       </div>
       <div class="actions" id="actions">
         <button data-action="accept" title="把模型的预测放进标注（暂存），可以接着改，Enter 提交并进入下一条">采纳模型 <kbd>A</kbd></button>
-        <button data-action="keep" title="直接提交并进入下一条；什么都没改时按 Enter 也一样">没问题 <kbd>X</kbd></button>
+        <button data-action="keep" title="保留标注（X 或 0），直接提交并进入下一条；什么都没改时按 Enter 也一样">没问题 <kbd>X</kbd></button>
         <button data-action="delete" title="删除标注框（暂存），Enter 提交">删除框 <kbd>D</kbd></button>
         <button data-action="edit" title="修改标注框">修改 <kbd>E</kbd></button>
         <button data-action="hard" title="难例">难例 <kbd>H</kbd></button>
@@ -104,8 +104,8 @@
       <details class="help">
         <summary>按键</summary>
         先操作，再按 <kbd>Enter</kbd> 提交并进入下一条，<kbd>Esc</kbd> 放弃；什么都没改时 <kbd>Enter</kbd> = 标注没问题。<br>
-        <kbd>A</kbd> 采纳模型（<kbd>2</kbd> <kbd>3</kbd>… 第 1、2… 个候选）· 拖动框的角、边或内部、改类别与属性 ·
-        <kbd>D</kbd> 删除标注框 · <kbd>H</kbd> 难例 · <kbd>X</kbd> 标注没问题（直接提交）·
+        <kbd>A</kbd> 采纳模型（<kbd>1</kbd> <kbd>2</kbd>… 选第几个候选）· 拖动框的角、边或内部、改类别与属性 ·
+        <kbd>D</kbd> 删除标注框 · <kbd>H</kbd> 难例 · <kbd>X</kbd>/<kbd>0</kbd> 标注没问题（直接提交）·
         <kbd>U</kbd>/<kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销上一次提交 · <kbd>←</kbd> <kbd>→</kbd> 上一条 / 下一条 · <kbd>S</kbd> 跳过 ·
         <kbd>F</kbd> 整帧 · 滚轮缩放。
       </details>
@@ -299,7 +299,7 @@ function draw() {
   if (!hide || it.kind === "extra") {
     it.predicted.forEach((p, i) => {
       if (!p.box) return;
-      const text = hide ? "?" : `${i + 2} ${p.label} ${p.score.toFixed(2)}`;
+      const text = hide ? "?" : `${i + 1} ${p.label} ${p.score.toFixed(2)}`;
       box(p.box, color("--predicted"), [6, 4], i === 0 ? 2 : 1.5, text, true, i);  // 候选的标签逐行排在框下
     });
   }
@@ -405,7 +405,7 @@ function panel() {
   else it.predicted.forEach((p, i) => {
     const b = document.createElement("button"); b.className = "candidate";
     const name = p.label || `${it.attribute || data.attribute}=${p.value}`;
-    b.innerHTML = `<span><kbd>${i + 2}</kbd> </span>`;
+    b.innerHTML = `<span><kbd>${i + 1}</kbd> </span>`;
     b.firstChild.append(name); b.append(p.score.toFixed(2));
     b.onclick = () => decide({ action: "accept", candidate: i });
     list.append(b);
@@ -645,9 +645,9 @@ window.addEventListener("keydown", (event) => {
   else if (key === "enter") commit();
   else if (key === "escape") discard();
   else if (key === "a") act("accept");
-  else if (key === "x" || key === "1") act("keep");
-  else if (/^[2-9]$/.test(key)) {
-    const i = Number(key) - 2, it = item();
+  else if (key === "x" || key === "0") act("keep");   // 0：标注框，1、2…：模型的候选
+  else if (/^[1-9]$/.test(key)) {
+    const i = Number(key) - 1, it = item();
     if (it && !hidden(it) && i < it.predicted.length) takeModel(it, i);
   }
   else if (key === "d" || key === "delete") act("delete");
