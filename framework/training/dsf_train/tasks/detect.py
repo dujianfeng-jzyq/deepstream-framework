@@ -149,6 +149,8 @@ GROUP_IOU = 0.5     # 不同类别的预测重叠到这个程度视为模型对�
 MATCH_IOU = 0.5     # 候选组与标注框配对
 LOOSE_IOU = 0.3     # 配不上的组与标注框重叠到这个程度为“框不准”
 COVERED = 0.5       # 预测有这么多面积落在忽略、涂灰的框里，就算落在它上面
+CONTAINED = 0.8     # 一个框有这么多面积落在另一个里，算包含
+CONTAINED_MIN = 0.3  # 包含时小框至少占大框这么多，才算同一个目标
 CANDIDATE_FLOOR = 0.01  # 推理保留的最低分数：漏检项附带低于 --conf 的最高同类候选
 
 
@@ -177,7 +179,12 @@ def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: lis
     def overlap(group: list[dict], box: list[float]) -> float:
         return max(_iou(member["box"], box) for member in group)
 
+    def related(group: list[dict], box: list[float]) -> bool:
+        return any(_related(member["box"], box) for member in group)
+
     found, free_groups, free_labels = [], [], set(range(len(labeled)))
+    taken: dict[int, int | None] = {}   # 已配上的标注框 → 它在 found 中的项（配上且全对时为 None）
+    matched: dict[int, list[dict]] = {}  # 已配上的标注框 → 配给它的组
     for group in groups:
         best = max(free_labels, key=lambda j: (overlap(group, labeled[j]["box"]), -j), default=None)
         if best is None or overlap(group, labeled[best]["box"]) < MATCH_IOU:
@@ -186,6 +193,8 @@ def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: lis
         free_labels.discard(best)
         label = labeled[best]["class"]
         others = [member for member in group if member["class"] != label]
+        taken[best] = len(found) if others else None
+        matched[best] = group
         if not others:
             continue
         if len(others) < len(group):
@@ -193,19 +202,37 @@ def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: lis
         else:
             found.append({"kind": "class", "score": group[0]["score"], "labeled": best, "predicted": group})
     pairs = sorted(((overlap(group, labeled[j]["box"]), i, j) for i, group in enumerate(free_groups)
-                    for j in free_labels), key=lambda pair: (-pair[0], pair[1], pair[2]))
+                    for j in free_labels
+                    if overlap(group, labeled[j]["box"]) >= LOOSE_IOU or related(group, labeled[j]["box"])),
+                   key=lambda pair: (-pair[0], pair[1], pair[2]))
     loose_groups = set()
     for value, i, j in pairs:
-        if value < LOOSE_IOU:
-            break
         if i not in loose_groups and j in free_labels:
             loose_groups.add(i)
             free_labels.discard(j)
             group = free_groups[i]
+            taken[j] = len(found)
+            matched[j] = group
             found.append({"kind": "loose", "score": group[0]["score"], "labeled": j, "predicted": group})
     for i, group in enumerate(free_groups):
+        if i in loose_groups:
+            continue
+        # 与已配上的标注框相关（重叠或包含）的组：模型在这个目标上多给的框（任何类别，例如只框了组合中的主牌），
+        # 并到那一项里，不算多检
+        near = [j for j in taken if related(group, labeled[j]["box"])]
+        if near:
+            j = max(near, key=lambda k: (overlap(group, labeled[k]["box"]), -k))
+            if taken[j] is None:
+                taken[j] = len(found)
+                found.append({"kind": "duplicate", "score": group[0]["score"], "labeled": j,
+                              "predicted": list(matched[j])})
+            entry = found[taken[j]]
+            entry["predicted"] = sorted(entry["predicted"] + group, key=lambda p: -p["score"])
+            if entry["kind"] == "duplicate":
+                entry["score"] = max(entry["score"], group[0]["score"])
+            continue
         box = group[0]["box"]
-        if i not in loose_groups and min(box[2] - box[0], box[3] - box[1]) >= min_size:
+        if min(box[2] - box[0], box[3] - box[1]) >= min_size:
             found.append({"kind": "extra", "score": group[0]["score"], "labeled": None, "predicted": group})
     # 漏检的候选只取低于 conf 的预测：高于它的都已在某个组中，配给了别的框（例如同一目标上重复的标注框，
     # 那正是要人看的），不能说明模型看到了这一个。
@@ -221,6 +248,15 @@ def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: lis
 def _box(points) -> list[float]:
     xs, ys = [p[0] for p in points], [p[1] for p in points]
     return [min(xs), min(ys), max(xs), max(ys)]
+
+
+def _related(a: list[float], b: list[float]) -> bool:
+    """两个框是否框的是同一个目标：IoU 达到 MATCH_IOU，或者一个大半落在另一个里（CONTAINED）且占到另一个的
+    CONTAINED_MIN 以上（只框了组合中的主牌、或者多框了附牌）。后一条防止大框里另一块没标的小牌被当成同一个目标。"""
+    if _iou(a, b) >= MATCH_IOU:
+        return True
+    in_a, in_b = _covered(a, b), _covered(b, a)
+    return max(in_a, in_b) >= CONTAINED and min(in_a, in_b) >= CONTAINED_MIN
 
 
 def _covered(box: list[float], by: list[float]) -> float:

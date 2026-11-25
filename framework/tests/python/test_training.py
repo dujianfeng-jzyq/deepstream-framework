@@ -1413,6 +1413,33 @@ class DetectMismatchTest(unittest.TestCase):
         self.assertEqual(self.run_([(self.A, [0, 0, 20, 20])], [(self.B, [0, 0, 20, 20], 0.8)], min_size=32),
                          [("class", 0.8, 0, [(self.B, 0.8)], None)])
 
+    def test_extra_boxes_on_a_matched_object_join_its_item(self):
+        # 验收路段的圆牌 + 附牌：只框圆牌的高分预测先配上标注框，框整组的低分预测（与前者 IoU 0.47）并进来
+        label = [1482, 452, 1526, 520]
+        self.assertEqual(self.run_([(self.A, label)], [(self.A, [1483, 452, 1521, 496], 0.74),
+                                                       (self.A, [1481, 451, 1522, 537], 0.32)]),
+                         [("duplicate", 0.32, 0, [(self.A, 0.74), (self.A, 0.32)], None)])
+        # 别的类别、只框了一部分的框同样并进来
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, self.NEAR, 0.9), (self.B, [0, 0, 100, 40], 0.6)]),
+                         [("duplicate", 0.6, 0, [(self.A, 0.9), (self.B, 0.6)], None)])
+        # 已有的错类项把多给的框也带上
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.B, self.NEAR, 0.9), (self.B, [0, 0, 100, 40], 0.6)]),
+                         [("class", 0.9, 0, [(self.B, 0.9), (self.B, 0.6)], None)])
+
+    def test_a_small_unlabeled_object_inside_a_labeled_box_stays_extra(self):
+        # 大指路牌里另一块没标的小牌：落在大框里，但只占它 4%，不是同一个目标
+        self.assertEqual(self.run_([(self.A, [0, 0, 200, 100])], [(self.A, [1, 1, 201, 101], 0.9),
+                                                                  (self.B, [10, 10, 50, 30], 0.7)]),
+                         [("extra", 0.7, None, [(self.B, 0.7)], None)])
+
+    def test_a_prediction_partly_outside_but_mostly_inside_a_free_label_is_a_loose_box(self):
+        # 预测 86% 在标注框里、占标注框 31%，IoU 只有 0.295（< LOOSE_IOU）：按包含关系算同一个目标，判框不准
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, [0, -5, 100, 31], 0.8)]),
+                         [("loose", 0.8, 0, [(self.A, 0.8)], None)])
+        # 只占标注框 25%：不算同一个目标，多检加漏检
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, [0, -3, 100, 25], 0.8)]),
+                         [("extra", 0.8, None, [(self.A, 0.8)], None), ("missed", 1.0, 0, [], None)])
+
     def test_a_same_class_overlap_left_by_the_nms_stays_in_its_group(self):
         self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, self.BOX, 0.9), (self.A, [0, 0, 100, 150], 0.5)]),
                          [])
