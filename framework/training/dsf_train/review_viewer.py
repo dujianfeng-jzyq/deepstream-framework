@@ -96,7 +96,7 @@ class Viewer:
         return {"decisions": decisions["decisions"], "applied": decisions["applied"]}
 
 
-def make_server(repo: Path, root: Path, name: str, port: int, blind: bool = True,
+def make_server(repo: Path, root: Path, name: str, port: int, blind: bool = False,
                 host: str | None = None) -> tuple[ThreadingHTTPServer, Viewer]:
     viewer = Viewer(repo, root, name, blind)
     viewer.acquire()
@@ -161,7 +161,7 @@ def make_server(repo: Path, root: Path, name: str, port: int, blind: bool = True
     return server, viewer
 
 
-def serve(repo: Path, root: Path, name: str, port: int, blind: bool = True) -> None:
+def serve(repo: Path, root: Path, name: str, port: int, blind: bool = False) -> None:
     server, viewer = make_server(repo, root, name, port, blind)
     record, decisions = review_items.load(viewer.target)
     print(f"review {name}: {review_items.progress(record, decisions)}")

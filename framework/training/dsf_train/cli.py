@@ -204,8 +204,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name", nargs="?")
     p.add_argument("--port", type=int, default=review_viewer.PORT,
                    help=f"serve: port of the viewer on 127.0.0.1 (default {review_viewer.PORT})")
-    p.add_argument("--no-blind", action="store_true",
-                   help="serve: show the model's answer on test-split items right away")
+    p.add_argument("--blind", action="store_true",
+                   help="serve: hide the model's answer on test-split items until a first decision is made")
 
     p = commands.add_parser("publish", help="gate, export and verify a run, then write it to models/<id>/")
     p.add_argument("model")
@@ -393,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
             elif not args.name:
                 raise TrainError(f"name the review to {args.action} (train review lists them)")
             elif args.action == "serve":
-                review_viewer.serve(repo, root, args.name, args.port, blind=not args.no_blind)
+                review_viewer.serve(repo, root, args.name, args.port, blind=args.blind)
             else:
                 result = review.apply(root, args.name)
                 print("\n".join(result.lines))

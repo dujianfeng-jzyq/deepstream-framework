@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Review viewer</title>
+<title>复核</title>
 <style>
   :root {
     --bg: #15171a; --panel: #1e2125; --line: #33373d; --text: #e6e6e6; --muted: #9aa0a6;
@@ -24,29 +24,43 @@
   button { cursor: pointer; }
   button:hover { border-color: var(--accent); }
   button.chosen { border-color: var(--accent); background: #24404d; }
-  main { display: grid; grid-template-columns: 1fr 340px; min-height: 0; }
+  main { display: grid; grid-template-columns: 1fr 320px; min-height: 0; }
   #stage { position: relative; min-width: 0; min-height: 0; }
   #canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
   #banner { position: absolute; left: 12px; top: 10px; padding: 4px 8px; border-radius: 4px;
     background: rgba(0, 0, 0, 0.6); pointer-events: none; }
-  aside { overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); padding: 10px 12px; }
+  aside { overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); padding: 8px 10px; font-size: 13px; }
   aside h3 { margin: 14px 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; text-transform: uppercase; }
-  #thumb { width: 100%; border: 1px solid var(--line); cursor: pointer; display: block; }
+  #thumb { width: 100%; margin: 0 0 8px; border: 1px solid var(--line); cursor: pointer; display: block; }
   .row { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
-  .kv { display: grid; grid-template-columns: 70px 1fr; gap: 2px 8px; }
+  .kv { display: grid; grid-template-columns: 36px 1fr; gap: 3px 6px; font-size: 12px; margin-bottom: 4px; }
+  .kv div:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .line { display: grid; grid-template-columns: 36px 1fr; gap: 0 6px; align-items: start; margin: 8px 0; }
+  .line .h { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .field { display: grid; grid-template-columns: 36px 1fr; gap: 0 6px; align-items: center; margin: 5px 0; }
+  .field span { color: var(--muted); font-size: 12px; }
+  .field select { width: 100%; padding: 2px 4px; }
   .kv div:nth-child(odd) { color: var(--muted); }
   .kv div { overflow-wrap: anywhere; }
-  .candidate { display: flex; justify-content: space-between; width: 100%; text-align: left; margin: 2px 0; }
+  .candidate { display: flex; justify-content: space-between; width: 100%; text-align: left; margin: 0 0 2px; padding: 1px 6px; }
   .swatch { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; }
-  .actions button { flex: 1 1 45%; }
+  .actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin: 10px 0; }
+  .actions button { padding: 4px 1px; font-size: 12px; white-space: nowrap; overflow: hidden; min-width: 0; }
+  .actions kbd { padding: 0 2px; font-size: 10px; }
+  aside { overflow-x: hidden; }
+  .actions button:nth-child(n+7) { color: var(--muted); }
   kbd { font: 12px ui-monospace, monospace; padding: 0 4px; border: 1px solid var(--line); border-radius: 3px;
     color: var(--muted); }
-  #edit select { width: 100%; margin: 2px 0 6px; }
+  #edit { border: 1px solid var(--edit); border-radius: 4px; padding: 6px 8px; margin: 8px 0; }
+  #edit .row { align-items: center; justify-content: space-between; }
   #edit .attr { color: var(--muted); font-size: 12px; }
-  #decision { padding: 6px 8px; border-radius: 4px; background: #2a2e33; }
+  #decision { font-size: 12px; }
   #toast { position: fixed; right: 16px; bottom: 16px; max-width: 420px; padding: 8px 12px; border-radius: 4px;
     background: var(--danger); color: #111; display: none; }
   .help { color: var(--muted); font-size: 12px; }
+  .help summary { cursor: pointer; }
+  .muted { color: var(--muted); font-size: 12px; }
+  #edit .row.size { justify-content: flex-start; gap: 10px; white-space: nowrap; }
   .hidden { display: none !important; }
   @media (max-width: 800px) { main { grid-template-columns: 1fr; grid-template-rows: 60vh auto; }
     aside { border-left: 0; border-top: 1px solid var(--line); } }
@@ -57,48 +71,44 @@
   <header>
     <span class="title" id="title">review</span>
     <span class="muted" id="progress"></span>
-    <label>kind <select id="f-kind"></select></label>
-    <label>class <select id="f-class"></select></label>
-    <label>split <select id="f-split"></select></label>
-    <label><input type="checkbox" id="f-undecided"> undecided only</label>
+    <label>类型 <select id="f-kind"></select></label>
+    <label>类别 <select id="f-class"></select></label>
+    <label>划分 <select id="f-split"></select></label>
+    <label><input type="checkbox" id="f-undecided"> 只看未决定</label>
     <span class="muted" id="position"></span>
   </header>
   <main>
     <div id="stage"><canvas id="canvas"></canvas><div id="banner"></div></div>
     <aside>
-      <canvas id="thumb" title="click: whole frame (F)"></canvas>
-      <h3>Item</h3>
+      <canvas id="thumb" title="点击：整帧（F）"></canvas>
       <div class="kv" id="info"></div>
-      <h3>Labeled <span class="swatch" style="background: var(--labeled)"></span></h3>
-      <div id="labeled"></div>
-      <h3 id="candidates-title">Model <span class="swatch" style="background: var(--predicted)"></span></h3>
-      <div id="candidates"></div>
-      <h3>Decision</h3>
-      <div id="decision"></div>
-      <div class="row actions" id="actions">
-        <button data-action="keep">Keep label <kbd>1</kbd></button>
-        <button data-action="accept">Take model <kbd>2</kbd></button>
-        <button data-action="delete">Delete box <kbd>X</kbd></button>
-        <button data-action="edit">Edit <kbd>E</kbd></button>
-        <button data-action="hard">Hard <kbd>H</kbd></button>
-        <button data-action="defer">To X-AnyLabeling <kbd>O</kbd></button>
-        <button data-action="clear">Clear <kbd>U</kbd></button>
-        <button data-action="undo">Undo <kbd>Z</kbd></button>
-      </div>
+      <div class="line"><span class="h">标注 <span class="swatch" style="background: var(--labeled)"></span></span><span id="labeled"></span></div>
+      <div class="line"><span class="h" id="candidates-title">模型 <span class="swatch" style="background: var(--predicted)"></span></span><div id="candidates"></div></div>
+      <div class="line"><span class="h">决定</span><div id="decision"></div></div>
       <div id="edit" class="hidden">
-        <h3>Edit <span class="swatch" style="background: var(--edit)"></span></h3>
-        <div class="attr">class</div>
-        <select id="e-label"></select>
+        <div class="field"><span>类别</span><select id="e-label"></select></div>
         <div id="e-attributes"></div>
-        <label><input type="checkbox" id="e-difficult"> difficult</label>
-        <div class="row"><button id="e-save">Save <kbd>Enter</kbd></button><button id="e-cancel">Cancel <kbd>Esc</kbd></button></div>
+        <div class="row size"><label><input type="checkbox" id="e-difficult"> 难例</label><span class="muted" id="e-size"></span></div>
+        <div class="row"><button id="e-save">提交 <kbd>Enter</kbd></button><button id="e-cancel">放弃 <kbd>Esc</kbd></button></div>
       </div>
-      <h3>Keys</h3>
-      <div class="help">
-        <kbd>←</kbd> <kbd>→</kbd> previous / next · <kbd>S</kbd> skip · <kbd>F</kbd> whole frame ·
-        wheel zooms · drag a corner, an edge or the inside of a box to edit it.
-        <kbd>3</kbd>… take the model's other candidates. Test-split items hide the model's answer until you decide.
+      <div class="actions" id="actions">
+        <button data-action="accept" title="把模型的预测放进标注（暂存），可以接着改，Enter 提交并进入下一条">采纳模型 <kbd>A</kbd></button>
+        <button data-action="keep" title="直接提交并进入下一条；什么都没改时按 Enter 也一样">没问题 <kbd>X</kbd></button>
+        <button data-action="delete" title="删除标注框（暂存），Enter 提交">删除框 <kbd>D</kbd></button>
+        <button data-action="edit" title="修改标注框">修改 <kbd>E</kbd></button>
+        <button data-action="hard" title="难例">难例 <kbd>H</kbd></button>
+        <button data-action="undo" title="撤销上一次提交（Ctrl+Z）">撤销 <kbd>U</kbd></button>
+        <button data-action="defer" title="转 X-AnyLabeling 整图重标">转标注 <kbd>O</kbd></button>
+        <button data-action="clear" title="清除这一条的决定">清除决定 <kbd>C</kbd></button>
       </div>
+      <details class="help">
+        <summary>按键</summary>
+        先操作，再按 <kbd>Enter</kbd> 提交并进入下一条，<kbd>Esc</kbd> 放弃；什么都没改时 <kbd>Enter</kbd> = 标注没问题。<br>
+        <kbd>A</kbd> 采纳模型（<kbd>2</kbd> <kbd>3</kbd>… 第 1、2… 个候选）· 拖动框的角、边或内部、改类别与属性 ·
+        <kbd>D</kbd> 删除标注框 · <kbd>H</kbd> 难例 · <kbd>X</kbd> 标注没问题（直接提交）·
+        <kbd>U</kbd>/<kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销上一次提交 · <kbd>←</kbd> <kbd>→</kbd> 上一条 / 下一条 · <kbd>S</kbd> 跳过 ·
+        <kbd>F</kbd> 整帧 · 滚轮缩放。
+      </details>
     </aside>
   </main>
 </div>
@@ -107,12 +117,12 @@
 "use strict";
 // 复核查看器（docs/training.md §16.3）。坐标：框都是原图像素 [x1, y1, x2, y2]；view 是画布显示的原图区域。
 const KINDS = {
-  class: "the model says another class",
-  duplicate: "the model also reports other classes on this object",
-  loose: "the model's box overlaps poorly",
-  extra: "the model found an object that is not labeled",
-  missed: "the model found nothing here",
-  proposal: "the model proposes a value for an empty attribute",
+  class: "错类：模型认为是另一个类别",
+  duplicate: "重复：模型在这个目标上还报了其他类别",
+  loose: "框不准：模型的框与标注重叠不够",
+  extra: "多检：模型找到了没有标注的目标",
+  missed: "漏检：模型在这里什么也没找到",
+  proposal: "提议：模型给空的属性提出取值",
 };
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas"), ctx = canvas.getContext("2d");
@@ -125,7 +135,8 @@ let order = [];                // 筛选后的项下标
 let position = 0;
 let view = null;               // {x, y, w, h}
 let fullFrame = false;
-let edit = null;               // {label, box, attributes, difficult}
+let edit = null;               // {label, box, attributes, difficult}：暂存的形状（采用预测、拖动、改类别）
+let staged = null;             // 暂存的其他决定（删除、转交、难例）；Enter 才提交
 let drag = null;               // {mode, start, box}
 const images = new Map(), annotations = new Map();
 const revealed = new Set();    // 盲审中已显示预测的项
@@ -138,8 +149,9 @@ function decisionOf(it) { return data.decisions[it.id] || null; }
 function hidden(it) {
   return data.blind && it.split === "test" && !revealed.has(it.id) && !decisionOf(it) && !data.applied[it.id];
 }
-function toast(message) {
+function toast(message, info) {
   const el = $("toast"); el.textContent = message; el.style.display = "block";
+  el.style.background = info ? "var(--accent)" : "var(--danger)";
   clearTimeout(toast.timer); toast.timer = setTimeout(() => (el.style.display = "none"), 5000);
 }
 
@@ -150,13 +162,14 @@ async function load() {
   $("title").textContent = `${data.name}`;
   const options = (el, values) => {
     el.innerHTML = "";
-    for (const value of ["(all)", ...values]) el.add(new Option(value, value));
+    for (const value of ["(all)", ...values]) el.add(new Option(value === "(all)" ? "（全部）" : value, value));
     el.onchange = () => { refilter(); show(); };
   };
   options($("f-kind"), Object.keys(KINDS).filter((k) => data.items.some((i) => i.kind === k)));
   options($("f-class"), [...new Set(data.items.map(labelOf))].sort());
   options($("f-split"), [...new Set(data.items.map((i) => i.split))]);
   $("f-undecided").onchange = () => { refilter(); show(); };
+  $("e-label").add(new Option("（选择类别）", ""));  // 盲审的多检：类别由人选，不预填模型的答案
   for (const name of data.classes) $("e-label").add(new Option(name, name));
   refilter();
   position = Math.max(0, order.findIndex((i) => !decisionOf(data.items[i])));
@@ -198,7 +211,7 @@ async function annotation(index) {
 }
 
 function show() {
-  edit = null; drag = null; fullFrame = false;
+  edit = null; staged = null; drag = null; fullFrame = false;
   if (!order.length) { view = null; panel(); draw(); return; }
   const it = item(), index = imageIndex(it);
   image(index); annotation(index);
@@ -252,7 +265,7 @@ function draw() {
   canvas.width = Math.round(rect.width * ratio); canvas.height = Math.round(rect.height * ratio);
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.fillStyle = color("--bg"); ctx.fillRect(0, 0, rect.width, rect.height);
-  if (!order.length) { banner("nothing matches the filters"); drawThumb(); return; }
+  if (!order.length) { banner("没有符合筛选的条目"); drawThumb(); return; }
   const it = item(), index = imageIndex(it), info = data.images[index], img = image(index);
   if (!view) view = region(it, info);
   if (img.complete && img.naturalWidth) {
@@ -276,7 +289,9 @@ function draw() {
   }
   if (it.labeled) {
     const value = "value" in it.labeled ? ` ${it.attribute || data.attribute}=${it.labeled.value ?? "(empty)"}` : "";
-    box(it.labeled.box, color("--labeled"), [], 2, `${it.labeled.label}${value}`);
+    const deleting = staged && staged.action === "delete";
+    box(it.labeled.box, color(deleting ? "--danger" : "--labeled"), deleting ? [3, 3] : [], 2,
+      `${deleting ? "删除 " : ""}${it.labeled.label}${value}`);
   }
   const shown = edit || (decision && decision.action === "edit" ? decision.shape : null);
   if (shown) {
@@ -318,21 +333,22 @@ function handlePoints(b) {
 function banner(text) { $("banner").textContent = text; $("banner").style.display = text ? "block" : "none"; }
 
 function statusText(it) {
-  if (data.applied[it.id]) return `applied (${data.applied[it.id].result})`;
+  if (data.applied[it.id]) return `已写回（${data.applied[it.id].result}）`;
   const d = decisionOf(it);
-  if (edit) return "editing: drag the box, pick the class, then Enter";
-  if (hidden(it)) return "blind: decide before the model's answer is shown";
-  return d ? `decided: ${describe(it, d)}` : "";
+  if (edit) return edit.label ? "未提交：可以接着拖框、改类别与属性；Enter 提交并下一条，Esc 放弃" : "未提交：先在右侧选类别，再 Enter 提交";
+  if (staged) return `未提交：${describe(it, staged)}；Enter 提交并下一条，Esc 放弃`;
+  if (hidden(it)) return "盲审：先做决定，再显示模型的答案";
+  return d ? `已决定：${describe(it, d)}` : "";
 }
 
 function describe(it, d) {
   if (d.action === "accept") {
     const c = it.predicted[d.candidate];
-    return `take model (${c.label || `${it.attribute || data.attribute}=${c.value}`})`;
+    return `采纳模型（${c.label || `${it.attribute || data.attribute}=${c.value}`}）`;
   }
-  if (d.action === "edit") return `edit → ${d.shape.label}`;
-  const names = { keep: "keep label", delete: "delete box", defer: "to X-AnyLabeling" };
-  return names[d.action] + (d.hard ? " · hard" : "");
+  if (d.action === "edit") return `修改 → ${d.shape.label}`;
+  const names = { keep: "标注没问题", delete: "删除标注框", defer: "转 X-AnyLabeling" };
+  return names[d.action] + (d.hard ? " · 难例" : "");
 }
 
 function drawThumb() {
@@ -350,23 +366,24 @@ function drawThumb() {
 
 function panel() {
   const total = data.items.length, decided = data.items.filter(decisionOf).length;
-  $("progress").textContent = `${decided} / ${total} decided · ${Object.keys(data.applied).length} applied`;
-  $("position").textContent = order.length ? `${position + 1} of ${order.length}` : "";
+  $("progress").textContent = `已决定 ${decided} / ${total} · 已写回 ${Object.keys(data.applied).length}`;
+  $("position").textContent = order.length ? `第 ${position + 1} / ${order.length} 条` : "";
   if (!order.length) { $("info").innerHTML = ""; $("labeled").textContent = ""; $("candidates").innerHTML = ""; return; }
   const it = item(), hide = hidden(it);
-  const rows = [["kind", `${it.kind}: ${KINDS[it.kind] || ""}`], ["split", it.split],
-    ["score", it.score.toFixed(3)], ["image", `${it.source}/${it.image}`]];
+  const kind = KINDS[it.kind] || it.kind;
+  const rows = [["条目", `${kind.split("：")[0]} · ${it.split} · 分数 ${it.score.toFixed(2)}`, kind],
+    ["图片", it.image.replace(/\.[^.]+$/, ""), `${it.source}/${it.image}`]];
   $("info").innerHTML = "";
-  for (const [k, v] of rows) { const a = document.createElement("div"), b = document.createElement("div");
-    a.textContent = k; b.textContent = v; $("info").append(a, b); }
+  for (const [k, v, title] of rows) { const a = document.createElement("div"), b = document.createElement("div");
+    a.textContent = k; b.textContent = v; b.title = title; $("info").append(a, b); }
   if (it.labeled) {
     const value = "value" in it.labeled ? ` · ${it.attribute || data.attribute}=${it.labeled.value ?? "(empty)"}` : "";
     $("labeled").textContent = `${it.labeled.label}${value}  [${it.labeled.box.map((v) => v.toFixed(0)).join(", ")}]`;
-  } else $("labeled").textContent = "(no box)";
+  } else $("labeled").textContent = "（没有框）";
   const list = $("candidates"); list.innerHTML = "";
-  if (hide) list.textContent = it.kind === "extra" ? "(hidden: the dashed box is where the model saw something)" : "(hidden until you decide)";
-  else if (!it.predicted.length) list.textContent = it.kind === "proposal" ? `unsure (${it.score.toFixed(2)}): fill it in with Edit, or keep it empty`
-    : it.candidate != null ? `nothing; best ${it.labeled.label} candidate ${it.candidate.toFixed(2)}` : "nothing at all";
+  if (hide) list.textContent = it.kind === "extra" ? "（盲审：虚线框是模型看到东西的位置；A 采用这个框再选类别）" : "（决定之后显示）";
+  else if (!it.predicted.length) list.textContent = it.kind === "proposal" ? `没有把握（${it.score.toFixed(2)}）：用修改填上，或者留空`
+    : it.candidate != null ? `没有；${it.labeled.label} 的最高候选 ${it.candidate.toFixed(2)}` : "什么也没有";
   else it.predicted.forEach((p, i) => {
     const b = document.createElement("button"); b.className = "candidate";
     const name = p.label || `${it.attribute || data.attribute}=${p.value}`;
@@ -376,14 +393,26 @@ function panel() {
     list.append(b);
   });
   const d = decisionOf(it);
-  $("decision").textContent = data.applied[it.id] ? `applied (${data.applied[it.id].result})` : d ? describe(it, d) : "undecided";
+  $("decision").textContent = data.applied[it.id] ? `已写回（${data.applied[it.id].result}）`
+    : edit ? "未提交：修改（Enter 提交）" : staged ? `未提交：${describe(it, staged)}（Enter 提交）`
+    : d ? describe(it, d) : "未决定（Enter = 标注没问题）";
   for (const b of document.querySelectorAll("#actions button")) {
     const a = b.dataset.action;
-    b.classList.toggle("chosen", Boolean(d && (d.action === a || (a === "hard" && d.hard))));
+    const shown = staged || (edit ? { action: "edit", hard: edit.difficult } : d);
+    b.classList.toggle("chosen", Boolean(shown && (shown.action === a || (a === "hard" && shown.hard))));
     b.disabled = !!data.applied[it.id] && a !== "undo"
-      || (a === "accept" && (hide || !it.predicted.length)) || (a === "delete" && !it.labeled);
+      || (a === "accept" && (!it.predicted.length || hide && it.kind !== "extra")) || (a === "delete" && !it.labeled);
   }
   editPanel();
+}
+
+// 修改中的框的尺寸（原图像素）：属性要不要判、要不要标，各模型的标注规范按尺寸规定
+function showSize() {
+  if (!edit) return;
+  const w = edit.box[2] - edit.box[0], h = edit.box[3] - edit.box[1];
+  const [x, y] = edit.box.map(Math.round);
+  $("e-size").textContent = `(${x}, ${y}) ${Math.round(w)}×${Math.round(h)}`;
+  $("e-size").title = `[${edit.box.map(Math.round).join(", ")}]`;
 }
 
 function editPanel() {
@@ -391,17 +420,19 @@ function editPanel() {
   if (!edit) return;
   $("e-label").value = edit.label;
   $("e-difficult").checked = edit.difficult;
+  showSize();
   const holder = $("e-attributes"); holder.innerHTML = "";
   const known = (data.attributes[item().source] || {})[edit.label] || {};
   const names = [...new Set([...Object.keys(known), ...Object.keys(edit.attributes)])];
   for (const name of names) {
-    const label = document.createElement("div"); label.className = "attr"; label.textContent = name;
+    const row = document.createElement("div"); row.className = "field";
+    const label = document.createElement("span"); label.textContent = name;
     const select = document.createElement("select");
     const values = [...new Set(["", ...(known[name] || []), edit.attributes[name] || ""])];
-    for (const value of values) select.add(new Option(value || "(empty)", value));
+    for (const value of values) select.add(new Option(value || "（空）", value));
     select.value = edit.attributes[name] || "";
     select.onchange = () => { if (select.value) edit.attributes[name] = select.value; else delete edit.attributes[name]; };
-    holder.append(label, select);
+    row.append(label, select); holder.append(row);
   }
 }
 
@@ -412,16 +443,17 @@ function startEdit() {
   if (d && d.action === "edit") edit = structuredClone(d.shape);
   else if (it.labeled) edit = { label: it.labeled.label, box: [...it.labeled.box],
     attributes: { ...(it.labeled.attributes || {}) }, difficult: !!it.labeled.difficult };
-  else if (it.predicted.length) edit = { label: hidden(it) ? data.classes[0] : it.predicted[0].label,
+  else if (it.predicted.length) edit = { label: hidden(it) ? "" : it.predicted[0].label,
     box: [...it.predicted[0].box], attributes: {}, difficult: false };
   else return false;
+  staged = null;
   panel(); draw();
   return true;
 }
 
 async function decide(decision) {
   const it = item();
-  if (data.applied[it.id]) return toast("this item is applied already");
+  if (data.applied[it.id]) return toast("这一条已经写回");
   const blindNow = hidden(it);
   if (decision && data.blind && it.split === "test") {
     if (blindNow) firstDecision.set(it.id, decision.action);
@@ -431,21 +463,23 @@ async function decide(decision) {
   const response = await fetch("/api/decision", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id: it.id, decision }) });
   const result = await response.json();
-  if (!response.ok) return toast(result.error || "the decision was not saved");
+  if (!response.ok) return toast(result.error || "决定没有保存");
   undo.push({ id: it.id, previous });
   data.decisions = result.decisions; data.applied = result.applied;
-  edit = null;
-  if (blindNow && decision) { revealed.add(it.id); panel(); draw(); return; }  // 显示预测，可以改
+  edit = null; staged = null;
+  if (blindNow && decision) {  // 显示预测，可以改；按 → 继续
+    revealed.add(it.id); panel(); draw(); toast("已记下，模型的答案已显示：可以改，按 → 继续", true); return;
+  }
   next();
 }
 
 async function revert() {
   const last = undo.pop();
-  if (!last) return toast("nothing to undo");
+  if (!last) return toast("没有可撤销的决定");
   const response = await fetch("/api/decision", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ id: last.id, decision: last.previous }) });
   const result = await response.json();
-  if (!response.ok) return toast(result.error || "undo failed");
+  if (!response.ok) return toast(result.error || "撤销失败");
   data.decisions = result.decisions; data.applied = result.applied;
   const index = data.items.findIndex((i) => i.id === last.id);
   if (!order.includes(index)) { $("f-kind").value = $("f-class").value = $("f-split").value = "(all)"; refilter(); }
@@ -454,29 +488,67 @@ async function revert() {
 
 function next() {
   if (position + 1 < order.length) position += 1;
-  else toast("that was the last item in this list");
+  else toast("已经是列表中的最后一条");
   if ($("f-undecided").checked) refilter();
   show();
 }
 
+// 操作都只暂存在当前项，Enter 提交并前进，Esc 放弃；什么都没暂存时 Enter 等于“标注没问题”（已有决定时只前进）。
+// 采用预测：候选的形状放进修改，可以接着改类别、属性与框；提交时没有改动记为采用（accept），改过记为修改（edit）。
+// 没有框的候选（二级分类、提议）暂存为采用。盲审的多检不显示模型的类别：用它的框进入修改，类别由人选。
+function takeModel(it, candidate = 0) {
+  const p = it.predicted[candidate];
+  if (!p) return;
+  if (hidden(it)) { if (it.kind === "extra") startEdit(); return; }
+  staged = null;
+  if (!p.box) { staged = { action: "accept", candidate }; edit = null; panel(); draw(); return; }
+  edit = { label: p.label || it.labeled.label, box: [...p.box],
+    attributes: { ...((it.labeled && it.labeled.attributes) || {}) }, difficult: !!(it.labeled && it.labeled.difficult) };
+  edit.origin = { candidate, shape: JSON.stringify(edit) };
+  panel(); draw();
+}
+
+function stage(decision) {
+  if (data.applied[item().id]) return toast("这一条已经写回");
+  edit = null; staged = decision; panel(); draw();
+}
+
+function discard() { edit = null; staged = null; panel(); draw(); }
+
+function commit() {
+  const it = item();
+  if (!it) return;
+  if (edit) return saveEdit();
+  if (staged) return decide(staged);
+  if (decisionOf(it) || data.applied[it.id]) return next();
+  decide({ action: "keep" });
+}
+
+function pending() { return Boolean(edit || staged); }
+
 function act(action) {
   const it = item();
   if (!it) return;
-  if (action === "keep") decide({ action: "keep" });
-  else if (action === "accept") { if (!hidden(it)) decide({ action: "accept", candidate: 0 }); }
-  else if (action === "delete") { if (it.labeled) decide({ action: "delete" }); }
+  if (action === "keep") decide({ action: "keep" });   // X：不用 Enter 的快捷方式
+  else if (action === "accept") takeModel(it);
+  else if (action === "delete") { if (it.labeled) stage({ action: "delete" }); }
   else if (action === "edit") startEdit();
   else if (action === "hard") {
     if (edit) { edit.difficult = !edit.difficult; editPanel(); }
-    else if (it.labeled) decide({ action: "keep", hard: true });
+    else if (staged && staged.action !== "delete") { staged.hard = !staged.hard; panel(); draw(); }
+    else if (it.labeled) stage({ action: "keep", hard: true });
   }
-  else if (action === "defer") decide({ action: "defer" });
-  else if (action === "clear") decide(null);
-  else if (action === "undo") revert();
+  else if (action === "defer") stage({ action: "defer" });
+  else if (action === "clear") { discard(); decide(null); }
+  else if (action === "undo") { discard(); revert(); }
 }
 
 function saveEdit() {
   if (!edit) return;
+  if (!$("e-label").value) return toast("先在右侧选择类别");
+  const { origin, ...shape } = edit;
+  shape.label = $("e-label").value; shape.difficult = $("e-difficult").checked;
+  if (origin && JSON.stringify(shape) === origin.shape) return decide({ action: "accept", candidate: origin.candidate });
   decide({ action: "edit", shape: { label: $("e-label").value, box: edit.box.map((v) => Math.round(v * 100) / 100),
     attributes: edit.attributes, difficult: $("e-difficult").checked } });
 }
@@ -521,7 +593,7 @@ window.addEventListener("mousemove", (event) => {
   const clamp = (v, max) => Math.min(Math.max(v, 0), max);
   edit.box = [clamp(Math.min(b[0], b[2]), info.width), clamp(Math.min(b[1], b[3]), info.height),
     clamp(Math.max(b[0], b[2]), info.width), clamp(Math.max(b[1], b[3]), info.height)];
-  draw();
+  showSize(); draw();
 });
 
 window.addEventListener("mouseup", () => { drag = null; });
@@ -537,37 +609,41 @@ canvas.addEventListener("wheel", (event) => {
 thumb.addEventListener("click", () => { fullFrame = !fullFrame; view = null; draw(); });
 for (const b of document.querySelectorAll("#actions button")) b.onclick = () => act(b.dataset.action);
 $("e-save").onclick = saveEdit;
-$("e-cancel").onclick = () => { edit = null; panel(); draw(); };
+$("e-cancel").onclick = discard;
 $("e-label").onchange = () => { edit.label = $("e-label").value; editPanel(); draw(); };
 $("e-difficult").onchange = () => { edit.difficult = $("e-difficult").checked; };
 
 window.addEventListener("keydown", (event) => {
   if (!data || event.target.tagName === "SELECT" && !["Enter", "Escape"].includes(event.key)) return;
-  if (event.ctrlKey || event.metaKey || event.altKey) return;
   const key = event.key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && key === "z" && !event.altKey) { event.preventDefault(); return act("undo"); }
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const moving = ["arrowright", "arrowleft", "s"].includes(key);
+  if (moving && pending()) { event.preventDefault(); return toast("有未提交的改动：Enter 提交，Esc 放弃"); }
   if (key === "arrowright") { if (position + 1 < order.length) { position += 1; show(); } }
   else if (key === "arrowleft") { if (position > 0) { position -= 1; show(); } }
   else if (key === "s") next();
   else if (key === "f") { fullFrame = !fullFrame; view = null; draw(); }
-  else if (key === "enter") saveEdit();
-  else if (key === "escape") { edit = null; panel(); draw(); }
-  else if (key === "1") act("keep");
+  else if (key === "enter") commit();
+  else if (key === "escape") discard();
+  else if (key === "a") act("accept");
+  else if (key === "x" || key === "1") act("keep");
   else if (/^[2-9]$/.test(key)) {
     const i = Number(key) - 2, it = item();
-    if (it && !hidden(it) && i < it.predicted.length) decide({ action: "accept", candidate: i });
+    if (it && !hidden(it) && i < it.predicted.length) takeModel(it, i);
   }
-  else if (key === "x") act("delete");
+  else if (key === "d" || key === "delete") act("delete");
   else if (key === "e") act("edit");
   else if (key === "h") act("hard");
   else if (key === "o") act("defer");
-  else if (key === "u") act("clear");
-  else if (key === "z") act("undo");
+  else if (key === "c") act("clear");
+  else if (key === "u" || key === "z") act("undo");
   else return;
   event.preventDefault();
 });
 
 window.addEventListener("resize", () => { view = null; draw(); });
-load().catch((error) => toast(`could not load the review: ${error}`));
+load().catch((error) => toast(`复核集载入失败：${error}`));
 </script>
 </body>
 </html>
