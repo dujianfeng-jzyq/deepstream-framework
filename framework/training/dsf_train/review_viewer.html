@@ -74,7 +74,7 @@
     <label>类型 <select id="f-kind"></select></label>
     <label>类别 <select id="f-class"></select></label>
     <label>划分 <select id="f-split"></select></label>
-    <label><input type="checkbox" id="f-undecided"> 只看未决定</label>
+    <label><input type="checkbox" id="f-undecided" checked> 只看未决定</label>
     <span class="muted" id="position"></span>
   </header>
   <main>
@@ -163,17 +163,32 @@ async function load() {
   const options = (el, values) => {
     el.innerHTML = "";
     for (const value of ["(all)", ...values]) el.add(new Option(value === "(all)" ? "（全部）" : value, value));
-    el.onchange = () => { refilter(); show(); };
+    el.onchange = () => { refilter(); remember(); show(); };
   };
   options($("f-kind"), Object.keys(KINDS).filter((k) => data.items.some((i) => i.kind === k)));
   options($("f-class"), [...new Set(data.items.map(labelOf))].sort());
   options($("f-split"), [...new Set(data.items.map((i) => i.split))]);
-  $("f-undecided").onchange = () => { refilter(); show(); };
+  $("f-undecided").onchange = () => { refilter(); remember(); show(); };
   $("e-label").add(new Option("（选择类别）", ""));  // 盲审的多检：类别由人选，不预填模型的答案
   for (const name of data.classes) $("e-label").add(new Option(name, name));
+  // 刷新后回到上次的筛选与位置（按复核集分开记在浏览器里）
+  const saved = JSON.parse(localStorage.getItem(storeKey()) || "null");
+  if (saved) {
+    for (const [id, value] of [["f-kind", saved.kind], ["f-class", saved.label], ["f-split", saved.split]])
+      if ([...$(id).options].some((o) => o.value === value)) $(id).value = value;
+    $("f-undecided").checked = saved.undecided !== false;
+  }
   refilter();
-  position = Math.max(0, order.findIndex((i) => !decisionOf(data.items[i])));
+  const at = saved ? order.findIndex((i) => data.items[i].id === saved.item) : -1;
+  position = at >= 0 && !($("f-undecided").checked && decisionOf(data.items[order[at]]))
+    ? at : Math.max(0, order.findIndex((i) => !decisionOf(data.items[i])));
   show();
+}
+
+function storeKey() { return `review-viewer:${data.name}`; }
+function remember() {
+  localStorage.setItem(storeKey(), JSON.stringify({ kind: $("f-kind").value, label: $("f-class").value,
+    split: $("f-split").value, undecided: $("f-undecided").checked, item: order.length ? item().id : null }));
 }
 
 function labelOf(it) { return it.labeled ? it.labeled.label : it.predicted[0].label; }
@@ -213,6 +228,7 @@ async function annotation(index) {
 function show() {
   edit = null; staged = null; drag = null; fullFrame = false;
   if (!order.length) { view = null; panel(); draw(); return; }
+  remember();
   const it = item(), index = imageIndex(it);
   image(index); annotation(index);
   // 下一项的图片提前载入
@@ -293,7 +309,9 @@ function draw() {
     box(it.labeled.box, color(deleting ? "--danger" : "--labeled"), deleting ? [3, 3] : [], 2,
       `${deleting ? "删除 " : ""}${it.labeled.label}${value}`);
   }
-  const shown = edit || (decision && decision.action === "edit" ? decision.shape : null);
+  const accepted = decision && decision.action === "accept" && it.predicted[decision.candidate || 0];
+  const shown = edit || (decision && decision.action === "edit" ? decision.shape
+    : accepted && accepted.box ? { label: accepted.label, box: accepted.box } : null);
   if (shown) {
     box(shown.box, color("--edit"), [], 2, shown.label);
     if (edit) handles(edit.box);
