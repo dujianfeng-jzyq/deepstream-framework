@@ -162,10 +162,10 @@ def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: lis
     返回 [{"kind", "score", "labeled": 标注框的下标或 None, "predicted": [预测，按分数从高到低], "candidate"}]，
     kind 为 class、duplicate、loose、extra、missed；score 是模型的反对程度；candidate 只用于漏检。"""
     confident = sorted((p for p in predictions if p["score"] >= conf), key=lambda p: -p["score"])
-    # 落在忽略、涂灰的框上的预测不参与配对：IoU 达到 MATCH_IOU，或者一半以上的面积在框里（小框错开几个像素
-    # IoU 就低于 MATCH_IOU）
+    # 落在忽略、涂灰的框上的预测不参与配对：与它相关（_related：重叠或包含，例如贴边的框被预测多框了一截背景），
+    # 或者一半以上的面积在框里（小框错开几个像素 IoU 就低于 MATCH_IOU）
     confident = [p for p in confident
-                 if all(_iou(p["box"], box) < MATCH_IOU and _covered(p["box"], box) < COVERED for box in ignored)]
+                 if not any(_related(p["box"], box) or _covered(p["box"], box) >= COVERED for box in ignored)]
     # 候选组：按分数从高到低，与某组最高的框重叠到 GROUP_IOU 的并入该组。按类别 NMS 之后同一类别仍可能留下
     # 重叠的框（后端的 NMS 阈值高于 GROUP_IOU），组内每个类别只保留分数最高的一个。
     groups: list[list[dict]] = []

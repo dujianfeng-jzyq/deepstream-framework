@@ -1402,6 +1402,8 @@ class DetectMismatchTest(unittest.TestCase):
     def test_a_small_prediction_mostly_on_an_ignored_box_is_not_extra(self):
         # 16px 的涂灰框与错开 4px 的 17px 预测：IoU 只有约 0.43，但预测大半落在框里
         self.assertEqual(self.run_([], [(self.A, [982, 492, 999, 509], 0.6)], ignored=[[986, 496, 1002, 513]]), [])
+        # 贴边涂灰的框整个落在预测里、预测多框了一截背景：IoU 与落在框里的比例都是 0.49，按包含关系算落在它上面
+        self.assertEqual(self.run_([], [(self.A, [1869, 227, 1920, 527], 0.44)], ignored=[[1893, 236, 1920, 515]]), [])
         # 大框里的一个小涂灰框不能遮住整个预测
         self.assertEqual(len(self.run_([], [(self.A, self.BOX, 0.9)], ignored=[[0, 0, 20, 20]])), 1)
 
