@@ -46,7 +46,7 @@ output_layout: xyxy-confidence-class_id
 # 框是截断的目标，类别常常认不准，后处理也不选离边缘这么近的帧上报（road-inspection-app selection.edge_margin，
 # 左右 15px、上 30px、下 32px，必须大于这里的 edge）。
 data:
-  sources: [acceptance-trainval, acceptance-test]
+  sources: [acceptance-trainval, acceptance-test, sign-supplement, barrel-cushion-supplement, antiglare-supplement, guardrail-supplement]
   ignore_classes: []
   mask: {classes: [忽略, 待定], min_size: 32, edge: 3}
   split:

@@ -33,7 +33,7 @@ output_layout: softmax
 # 数据集：样本是来源中父类别框的裁剪，每个头取框上它的属性。来源通常与父模型相同，划分沿用图片的采集组。
 # 不外扩：二级 nvinfer 裁剪的就是检测框本身，训练样本与现场一致。
 data:
-  sources: [acceptance-trainval, acceptance-test]
+  sources: [acceptance-trainval, acceptance-test, sign-supplement, barrel-cushion-supplement]
   from_parent:
     min_size: 16
   split:
