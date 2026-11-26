@@ -406,6 +406,17 @@ class PrepareTest(TrainingTestCase):
         self.assertIn('  0: "标志牌(圆牌)"\n', data_yaml)
         self.assertEqual((self.root / "datasets/m/latest").read_text().strip(), result.dataset_id)
 
+    def test_a_view_of_one_split_still_names_train_and_val(self):
+        # 旧发布在新数据集上评估时（§15.6）视图只有测试划分；Ultralytics 校验检测数据集时要求 train 与 val 键。
+        self.import_(self.raw)
+        manifest = self.prepare().manifest
+        only_test = {**manifest, "samples": [{**s, "split": "test"} for s in manifest["samples"]]}
+        view = self.root / "one-split"
+        ultralytics.write_view("detect", only_test, self.root, view, view)
+        keys = dict(line.split(": ", 1) for line in (view / "data.yaml").read_text(encoding="utf-8").splitlines()
+                    if line.startswith(("train:", "val:", "test:")))
+        self.assertEqual(keys, {"train": "images/test", "val": "images/test", "test": "images/test"})
+
     def test_images_the_backend_rewrites_are_copied_into_the_view(self):
         # 结尾不是 FF D9 的 JPEG 能解码，但 Ultralytics 会原地“修复”它：经硬链接会改动来源。
         with (self.raw / "a/f_1.jpg").open("ab") as stream:

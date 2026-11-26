@@ -122,8 +122,15 @@ def _write_detect_view(manifest: dict, root: Path, view: Path, location: Path) -
         label.parent.mkdir(parents=True, exist_ok=True)
         label.write_text("".join(lines), encoding="utf-8")
     names = "".join(f"  {index}: {_quote(name)}\n" for index, name in enumerate(manifest["classes"]))
-    splits = "".join(f"{split}: images/{split}\n" for split in ("train", "val", "test")
-                     if (view / "images" / split).is_dir())
+    # Ultralytics 校验检测数据集时要求 train 与 val 键，评估只读取指定的划分。只有部分划分的视图（例如旧发布在
+    # 新数据集测试划分上的评估，§15.6）让缺少的键指向已有的划分。
+    present = [split for split in ("train", "val", "test") if (view / "images" / split).is_dir()]
+    splits = ""
+    for split in ("train", "val", "test"):
+        if split in present:
+            splits += f"{split}: images/{split}\n"
+        elif split != "test" and present:
+            splits += f"{split}: images/{present[0]}\n"
     (view / "data.yaml").write_text(f"path: {location}\n{splits}names:\n{names}", encoding="utf-8")
 
 
