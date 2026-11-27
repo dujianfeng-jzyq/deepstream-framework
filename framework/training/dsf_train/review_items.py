@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import paths, sources, xanylabeling
+from . import labeling, paths, sources, xanylabeling
 from .errors import TrainError
 from .tasks import detect
 
@@ -76,7 +76,8 @@ def create(target: Path, model: str, run: str, dataset_id: str, task: str, attri
 
 
 # 建议文件（§16.7）的 kind → 复核项的类型。
-SUGGESTIONS = {"class": "suggest-class", "box": "suggest-box", "missing": "suggest-add", "delete": "suggest-delete"}
+SUGGESTIONS = {"class": "suggest-class", "box": "suggest-box", "missing": "suggest-add", "delete": "suggest-delete",
+               "attribute": "suggest-attribute"}
 CONFIDENCE = {"high": 1.0, "medium": 0.5}
 
 
@@ -84,8 +85,8 @@ def suggest(target: Path, model: str, by: str, classes: list[str], suggestions: 
             default_source: str | None) -> tuple[int, list[str]]:
     """外部复核者（人或视觉代理）对检测标注的修改建议 → 复核集，返回 (项数, 跳过的建议及原因)。
     suggestions 是建议文件的各行（已解析，带行号 "_line"）。建议指向的形状按下标找到，类别要与来源当前的标注
-    相同，否则跳过：建议之后标注被改过。同一个形状的改类与改框合为一项（写回时一个标注框只能属于一项）；
-    对同一个形状自相矛盾的建议（删除又修改、两个不同的改法）跳过。"""
+    相同，否则跳过：建议之后标注被改过。同一个形状的改类与改框合为一项；改属性每个属性一项（只改属性，与改类、
+    改框可以共存）。对同一个形状自相矛盾的建议（删除又修改、两个不同的改法）跳过。"""
     skipped: list[str] = []
     images: dict[str, dict] = {}
     by_shape: dict[tuple[str, int], list[dict]] = {}
@@ -113,6 +114,9 @@ def suggest(target: Path, model: str, by: str, classes: list[str], suggestions: 
             raise TrainError(f"line {entry['_line']}: to_label {entry['to_label']!r} is not a class of {model}")
         if kind in ("box", "missing"):
             entry = {**entry, "box": _suggested_box(entry, info)}
+        if kind == "attribute" and not (isinstance(entry.get("attribute"), str) and entry["attribute"]
+                                        and isinstance(entry.get("to"), str) and entry["to"]):
+            raise TrainError(f"line {entry['_line']}: an attribute suggestion needs attribute and to")
         if kind == "missing":
             added.append((key, entry))
             continue
@@ -125,17 +129,18 @@ def suggest(target: Path, model: str, by: str, classes: list[str], suggestions: 
                         "changed since the suggestion")
         elif not detect.rectangle(shapes[index], info["annotation"])[0]:
             skip(entry, f"shape {index} of {key} is not a valid rectangle")
+        elif kind == "attribute" and (problem := _attribute_problem(root, source, model, entry)):
+            raise TrainError(f"line {entry['_line']}: {problem}")
         else:
             by_shape.setdefault((key, index), []).append(entry)
 
     items = []
     for (key, index), entries in by_shape.items():
-        item = _shape_suggestion(images[key], index, entries)
-        if item is None:
-            for entry in entries:
+        found = _shape_suggestions(images[key], index, entries)
+        for entry in entries:
+            if entry not in [e for _, used in found for e in used]:
                 skip(entry, f"changes nothing or contradicts another suggestion for shape {index} of {key}")
-        else:
-            items.append((key, item))
+        items += [(key, item) for item, _ in found]
     for key, entry in added:
         candidate = {"label": entry["label"], "box": entry["box"], "score": _score(entry)}
         if isinstance(entry.get("attributes"), dict):
@@ -207,31 +212,58 @@ def _details(entries: list[dict]) -> dict:
             "group": groups[0] if groups else None, "_line": min(e["_line"] for e in entries)}
 
 
-def _shape_suggestion(image: dict, index: int, entries: list[dict]) -> dict | None:
-    """一个形状上的建议 → 一项；自相矛盾时 None。"""
+def _attribute_problem(root: Path, source: str, model: str, entry: dict) -> str | None:
+    """改属性的建议：来源的属性文件（§5.2）列出了这个类别的这个属性时，取值必须是其中之一。"""
+    path = paths.source_dir(root, source) / f"{model}{labeling.ATTRIBUTES_SUFFIX}"
+    if not path.is_file():
+        return None
+    known = json.loads(path.read_text(encoding="utf-8")).get(entry["label"]) or {}
+    if not known:
+        return None
+    if entry["attribute"] not in known:
+        return f"{entry['label']} has no attribute {entry['attribute']!r} in {path.name}"
+    if entry["to"] not in known[entry["attribute"]]:
+        return f"{entry['attribute']} of {entry['label']} has no value {entry['to']!r} in {path.name}"
+    return None
+
+
+def _shape_suggestions(image: dict, index: int, entries: list[dict]) -> list[tuple[dict, list[dict]]]:
+    """一个形状上的建议 → [(项, 它用到的建议)]；不改变任何东西或自相矛盾的建议不在其中。"""
     annotation = image["annotation"]
     shape = annotation.shapes[index]
     box = detect.rectangle(shape, annotation)[0]
     labeled = {"label": shape.label, "box": box, "shape": index, "attributes": dict(shape.attributes),
                "difficult": shape.difficult}
-    kinds = {e["kind"] for e in entries}
-    if "delete" in kinds:
-        if len(entries) > 1 and kinds != {"delete"}:
-            return None
-        return {"kind": SUGGESTIONS["delete"], "labeled": labeled, "predicted": [], **_details(entries)}
-    labels = {e["to_label"] for e in entries if e["kind"] == "class"} | \
-        {e["to_label"] for e in entries if e["kind"] == "box" and e.get("to_label")}
-    boxes = {tuple(e["box"]) for e in entries if e["kind"] == "box"}
-    if len(labels) > 1 or len(boxes) > 1:
-        return None
-    label = labels.pop() if labels else shape.label
-    new_box = list(boxes.pop()) if boxes else box
-    if label == shape.label and new_box == box:
-        return None
-    kind = SUGGESTIONS["box"] if new_box != box else SUGGESTIONS["class"]
-    return {"kind": kind, "labeled": labeled,
-            "predicted": [{"label": label, "box": new_box, "score": max(_score(e) for e in entries)}],
-            **_details(entries)}
+    if any(e["kind"] == "delete" for e in entries):
+        if any(e["kind"] != "delete" for e in entries):
+            return []
+        return [({"kind": SUGGESTIONS["delete"], "labeled": labeled, "predicted": [], **_details(entries)}, entries)]
+    found = []
+    geometry = [e for e in entries if e["kind"] in ("class", "box")]
+    labels = {e["to_label"] for e in geometry if e.get("to_label")}
+    boxes = {tuple(e["box"]) for e in geometry if e["kind"] == "box"}
+    if geometry and len(labels) <= 1 and len(boxes) <= 1:
+        label = labels.pop() if labels else shape.label
+        new_box = list(boxes.pop()) if boxes else box
+        if label != shape.label or new_box != box:
+            kind = SUGGESTIONS["box"] if new_box != box else SUGGESTIONS["class"]
+            found.append(({"kind": kind, "labeled": labeled,
+                           "predicted": [{"label": label, "box": new_box,
+                                          "score": max(_score(e) for e in geometry)}],
+                           **_details(geometry)}, geometry))
+    by_attribute: dict[str, list[dict]] = {}
+    for entry in entries:
+        if entry["kind"] == "attribute":
+            by_attribute.setdefault(entry["attribute"], []).append(entry)
+    for attribute, same in by_attribute.items():
+        values = {e["to"] for e in same}
+        if len(values) != 1 or shape.attributes.get(attribute) == next(iter(values)):
+            continue
+        found.append(({"kind": SUGGESTIONS["attribute"], "attribute": attribute,
+                       "labeled": {**labeled, "value": shape.attributes.get(attribute)},
+                       "predicted": [{"value": values.pop(), "score": max(_score(e) for e in same)}],
+                       **_details(same)}, same))
+    return found
 
 
 def load(target: Path) -> tuple[dict, dict]:
@@ -239,6 +271,7 @@ def load(target: Path) -> tuple[dict, dict]:
     path = target / DECISIONS
     decisions = (json.loads(path.read_text(encoding="utf-8")) if path.is_file()
                  else {"decisions": {}, "applied": {}, "sha256": {}})
+    decisions.setdefault("added", {})   # 查看器中画的新框（早于它的复核集没有这一项）
     return record, decisions
 
 
@@ -246,6 +279,34 @@ def unapplied(record: dict, decisions: dict) -> list[dict]:
     """有决定、还没有写回的项。"""
     return [item for item in record["items"]
             if item["id"] in decisions["decisions"] and item["id"] not in decisions["applied"]]
+
+
+def unapplied_added(decisions: dict) -> list[dict]:
+    """查看器中画的、还没有写回的新框。"""
+    return [shape for shape in decisions["added"].values() if not shape.get("applied")]
+
+
+def add_shape(target: Path, image_key: str, shape: dict | None, classes: list[str],
+              remove: str | None = None) -> dict:
+    """查看器中在复核集的一张图片上画一个新框（建议与模型都没有提到的漏标），或者删去一个还没写回的（remove）。
+    它不属于任何项：apply 写回这张图片时一起加入，同样核对来源标注没有在别处改过。返回写入后的决定表。"""
+    record, decisions = load(target)
+    if remove is not None:
+        found = decisions["added"].get(remove)
+        if found is None:
+            raise TrainError(f"no drawn box {remove!r} in this review")
+        if found.get("applied"):
+            raise TrainError(f"the drawn box {remove} is applied already; change it in the source")
+        del decisions["added"][remove]
+    else:
+        image = record["images"].get(image_key)
+        if image is None:
+            raise TrainError(f"no image {image_key!r} in this review")
+        number = max([int(k[1:]) for k in decisions["added"]] or [0]) + 1
+        decisions["added"][f"n{number:04d}"] = {"source": image["source"], "image": image["image"],
+                                                **_shape(shape, classes, image, None), "at": _now()}
+    paths.write_json(target / DECISIONS, decisions)
+    return decisions
 
 
 def decide(target: Path, item_id: str, decision: dict | None, classes: list[str]) -> dict:
@@ -314,6 +375,7 @@ def _shape(shape, classes: list[str], image: dict, attribute: str | None) -> dic
 class Applied:
     images: list[str] = field(default_factory=list)        # 写回的图片
     items: int = 0                                         # 写回（含转交）的项
+    added: int = 0                                         # 写回的、查看器中画的新框
     conflicts: list[str] = field(default_factory=list)
     deferred: list[dict] = field(default_factory=list)     # 本次转交的项
     stats: dict = field(default_factory=dict)              # 类型 → {"kept", "changed"}，全部已写回的项
@@ -326,8 +388,14 @@ def apply(target: Path, root: Path) -> Applied:
     by_image: dict[str, list[dict]] = {}
     for item in unapplied(record, decisions):
         by_image.setdefault(f"{item['source']}/{item['image']}", []).append(item)
+    drawn: dict[str, list[dict]] = {}
+    for shape in unapplied_added(decisions):
+        drawn.setdefault(f"{shape['source']}/{shape['image']}", []).append(shape)
+        by_image.setdefault(f"{shape['source']}/{shape['image']}", [])
     attribute = record.get("attribute")
     for key, items in by_image.items():
+        # 改属性的项最后应用：同一个框上的修改（edit 写入整组属性）不覆盖它
+        items = sorted(items, key=lambda i: i["kind"] == SUGGESTIONS["attribute"])
         info = record["images"][key]
         path = xanylabeling.annotation_path(paths.source_dir(root, info["source"]) / info["image"])
         expected = decisions["sha256"].get(key, info["sha256"])
@@ -382,6 +450,10 @@ def apply(target: Path, root: Path) -> Applied:
             if decision.get("hard") and raw is not None:
                 raw["difficult"] = True
             changed = True
+        for shape in drawn.get(key, []):
+            raw = xanylabeling.new_shape(shape["label"], detect.SHAPE, xanylabeling.rectangle_points(shape["box"]))
+            raw["attributes"], raw["difficult"] = dict(shape["attributes"]), shape["difficult"]
+            added.append(raw)
         if removed or added or changed:
             document["shapes"] = [s for i, s in enumerate(shapes) if i not in set(removed)] + added
             paths.write_json(path, document)
@@ -391,9 +463,12 @@ def apply(target: Path, root: Path) -> Applied:
         for item in items:
             decisions["applied"][item["id"]] = {"at": now,
                                                "result": "deferred" if item in deferred else "written"}
+        for shape in drawn.get(key, []):
+            shape["applied"] = now
         result.items += len(items)
+        result.added += len(drawn.get(key, []))
         result.deferred += deferred
-    if result.items:
+    if result.items or result.added:
         paths.write_json(target / DECISIONS, decisions)
     result.stats = statistics(record, decisions)
     return result
@@ -414,7 +489,11 @@ def statistics(record: dict, decisions: dict) -> dict:
 def progress(record: dict, decisions: dict) -> str:
     total = len(record["items"])
     decided = sum(item["id"] in decisions["decisions"] for item in record["items"])
-    return f"{total} items, {decided} decided, {len(decisions['applied'])} applied"
+    text = f"{total} items, {decided} decided, {len(decisions['applied'])} applied"
+    drawn = decisions.get("added") or {}
+    if drawn:
+        text += f", {len(drawn)} boxes drawn ({len(unapplied_added(decisions))} not applied)"
+    return text
 
 
 def _find(annotation, label: str, box: list[float], hint: int | None) -> int | None:

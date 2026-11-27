@@ -169,6 +169,8 @@ def _apply_items(root: Path, name: str, target: Path, record: dict) -> Applied:
     _, decisions = review_items.load(target)
     result.lines.append(f"review {name}: applied {done.items} decisions, wrote {len(done.images)} annotations "
                         f"back; {review_items.progress(record, decisions)}")
+    if done.added:
+        result.lines.append(f"  drawn     {done.added} new boxes added")
     if done.deferred:
         _, decisions = review_items.load(target)
         everything = [item for item in record["items"]
@@ -219,7 +221,8 @@ def _unapplied(target: Path) -> tuple[int, str]:
     record = _record(target)
     if review_items.is_items(record):
         record, decisions = review_items.load(target)
-        return len(review_items.unapplied(record, decisions)), "decisions"
+        return (len(review_items.unapplied(record, decisions)) + len(review_items.unapplied_added(decisions)),
+                "decisions")
     return sum(_state(target, item) == "edited" for item in record["items"]), "edited annotations"
 
 
@@ -231,7 +234,8 @@ def pending(root: Path, source_names) -> list[tuple[str, int, str]]:
         record = _record(path.parent)
         if review_items.is_items(record):
             record, decisions = review_items.load(path.parent)
-            count = sum(item["source"] in wanted for item in review_items.unapplied(record, decisions))
+            count = sum(item["source"] in wanted for item in [*review_items.unapplied(record, decisions),
+                                                               *review_items.unapplied_added(decisions)])
             noun = "decisions"
         else:
             count = sum(item["source"] in wanted and _state(path.parent, item) == "edited"

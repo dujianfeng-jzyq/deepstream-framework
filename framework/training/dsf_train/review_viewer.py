@@ -3,14 +3,17 @@
 
 只监听 127.0.0.1；在 scripts/train.sh 的容器中由它把端口映射到宿主的 127.0.0.1（容器内监听
 DSF_REVIEW_HOST）。同一复核集同时只允许一个查看器（锁文件随进程退出释放）。每次决定立即原子写入
-decisions.json，关闭页面不丢失；图片与标注只提供复核集中的那些。
+decisions.json，关闭页面不丢失；图片与标注只提供复核集中的那些，以及它们在同一采集组中的前后帧。
 
 接口：
   GET  /                      页面
   GET  /api/review            复核项、决定、类别、来源的属性文件、是否盲审
   GET  /api/image/<n>         第 n 张图片（review.json 的 images 顺序）
   GET  /api/annotation/<n>    第 n 张图片当前的标注形状（画出其他框作为上下文）
+  GET  /api/neighbors/<n>     第 n 张图片的前一帧与后一帧（同一来源、同一采集组，按文件名排序）及其标注
+  GET  /api/frame/<n>/<side>  前一帧（previous）或后一帧（next）的图像
   POST /api/decision          {"id", "decision": {...} 或 null}：记下或撤销一项的决定
+  POST /api/added             {"image": 键, "shape": {...}} 画一个新框，或 {"remove": id} 删去还没写回的
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import labeling, paths, review, review_items, spec as specs, xanylabeling
+from . import labeling, paths, review, review_items, sources, spec as specs, xanylabeling
 from .errors import TrainError
 
 PORT = 8765
@@ -55,6 +58,7 @@ class Viewer:
             self.attributes[source] = {label: values for label, values in found.items() if label != labeling.WIDGETS}
         self.lock = threading.Lock()
         self.lock_file = None
+        self.frames: dict[str, tuple[dict[str, str], dict[str, list[str]]]] = {}  # 来源 → (图片 → 采集组, 采集组 → 图片)
 
     def acquire(self) -> None:
         """同一复核集只允许一个查看器：两个页面同时写决定会互相覆盖。"""
@@ -72,14 +76,49 @@ class Viewer:
                 "by": self.record.get("by"),
                 "classes": self.classes, "attributes": self.attributes,
                 "images": [{**self.record["images"][key], "key": key} for key in self.keys],
-                "items": self.record["items"], "decisions": decisions["decisions"], "applied": decisions["applied"]}
+                "items": self.record["items"], "decisions": decisions["decisions"], "applied": decisions["applied"],
+                "added": decisions["added"]}
 
     def image_path(self, index: int) -> Path:
         info = self.record["images"][self.keys[index]]
         return paths.source_dir(self.root, info["source"]) / info["image"]
 
     def annotation(self, index: int) -> dict:
-        path = xanylabeling.annotation_path(self.image_path(index))
+        return self._shapes(self.image_path(index))
+
+    def neighbor_path(self, index: int, side: str) -> Path | None:
+        """前一帧或后一帧：同一来源、同一采集组中按文件名排序相邻的图片（视频抽帧按时间命名），不限于复核集中的。"""
+        if side not in ("previous", "next"):
+            raise LookupError(side)
+        info = self.record["images"][self.keys[index]]
+        source = info["source"]
+        if source not in self.frames:
+            images = sources.read_record(paths.source_dir(self.root, source))["images"]
+            group_of = {name: str(entry.get("group") or "") for name, entry in images.items()}
+            members: dict[str, list[str]] = {}
+            for name in sorted(images):
+                members.setdefault(group_of[name], []).append(name)
+            self.frames[source] = (group_of, members)
+        group_of, members = self.frames[source]
+        if info["image"] not in group_of:
+            return None
+        names = members[group_of[info["image"]]]
+        at = names.index(info["image"]) + (-1 if side == "previous" else 1)
+        return paths.source_dir(self.root, source) / names[at] if 0 <= at < len(names) else None
+
+    def neighbors(self, index: int) -> dict:
+        found = {}
+        source = self.record["images"][self.keys[index]]["source"]
+        for side in ("previous", "next"):
+            path = self.neighbor_path(index, side)
+            key = f"{source}/{path.name}" if path else None
+            found[side] = None if path is None else {
+                "image": path.name, "review_index": self.keys.index(key) if key in self.record["images"] else None,
+                **self._shapes(path)}
+        return found
+
+    def _shapes(self, image: Path) -> dict:
+        path = xanylabeling.annotation_path(image)
         if not path.is_file():
             return {"shapes": []}
         found = xanylabeling.read(path)
@@ -90,6 +129,12 @@ class Viewer:
                 shapes.append({"label": shape.label, "box": [min(xs), min(ys), max(xs), max(ys)],
                                "attributes": shape.attributes, "difficult": shape.difficult})
         return {"shapes": shapes}
+
+    def add(self, body: dict) -> dict:
+        with self.lock:
+            decisions = review_items.add_shape(self.target, str(body.get("image")), body.get("shape"), self.classes,
+                                               remove=body.get("remove"))
+        return {"added": decisions["added"]}
 
     def decide(self, body: dict) -> dict:
         with self.lock:
@@ -120,6 +165,15 @@ def make_server(repo: Path, root: Path, name: str, port: int, blind: bool = Fals
                                cache=True)
                 elif path.startswith("/api/annotation/"):
                     self._json(HTTPStatus.OK, viewer.annotation(self._index(path)))
+                elif path.startswith("/api/neighbors/"):
+                    self._json(HTTPStatus.OK, viewer.neighbors(self._index(path)))
+                elif path.startswith("/api/frame/"):
+                    _, _, _, number, side = path.split("/")
+                    image = viewer.neighbor_path(self._index(f"/{number}"), side)
+                    if image is None:
+                        raise LookupError(side)
+                    self._send(HTTPStatus.OK, image.read_bytes(),
+                               mimetypes.guess_type(image.name)[0] or "application/octet-stream", cache=True)
                 else:
                     self._json(HTTPStatus.NOT_FOUND, {"error": f"no such page {path}"})
             except (LookupError, ValueError):
@@ -128,7 +182,7 @@ def make_server(repo: Path, root: Path, name: str, port: int, blind: bool = Fals
                 self._json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(error)})
 
         def do_POST(self):
-            if self.path != "/api/decision":
+            if self.path not in ("/api/decision", "/api/added"):
                 self._json(HTTPStatus.NOT_FOUND, {"error": f"no such action {self.path}"})
                 return
             try:
@@ -136,7 +190,7 @@ def make_server(repo: Path, root: Path, name: str, port: int, blind: bool = Fals
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
                 if not isinstance(body, dict):
                     raise ValueError("the body must be an object")
-                self._json(HTTPStatus.OK, viewer.decide(body))
+                self._json(HTTPStatus.OK, viewer.decide(body) if self.path == "/api/decision" else viewer.add(body))
             except (ValueError, TrainError) as error:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
 

@@ -2958,6 +2958,93 @@ class SuggestionReviewTest(TrainingTestCase):
         self.assertEqual(self.shapes("c")[0]["label"], "标志牌(圆牌)")
         self.assertTrue(xanylabeling.read(self.source() / "a.json").checked)
 
+    def test_attribute_suggestions_fill_a_value_next_to_a_class_change(self):
+        sign = "标志牌(圆牌)"
+        (self.source() / "m.attributes.json").write_text(json.dumps(
+            {sign: {"遮挡": ["否", "是", "未知"]}, "龙门架A": {}}, ensure_ascii=False), encoding="utf-8")
+        self.write({"file": "a.json", "shape": 0, "kind": "attribute", "label": sign, "attribute": "遮挡", "to": "是"},
+                   {"file": "a.json", "shape": 0, "kind": "class", "label": sign, "to_label": "龙门架A"},
+                   {"file": "b.json", "shape": 0, "kind": "attribute", "label": sign, "attribute": "遮挡", "to": "否"})
+        code, out, err = self.create()
+        self.assertEqual(code, 0, err)
+        self.assertIn("line 3: changes nothing", out)                      # b 的遮挡已经是否
+        folder = self.root / "reviews/s"
+        items = json.loads((folder / "review.json").read_text(encoding="utf-8"))["items"]
+        self.assertEqual([(i["kind"], i.get("attribute")) for i in items],        # 按建议文件中的顺序
+                         [("suggest-attribute", "遮挡"), ("suggest-class", None)])
+        self.assertEqual((items[0]["labeled"]["value"], items[0]["predicted"][0]["value"]), ("否", "是"))
+        for item in items:
+            review_items.decide(folder, item["id"], {"action": "accept"}, CLASSES)
+        self.assertEqual(self.train("review", "apply", "s")[0], 0)
+        [shape] = self.shapes("a")
+        self.assertEqual((shape["label"], shape["attributes"]["遮挡"]), ("龙门架A", "是"))
+
+        self.write({"file": "c.json", "shape": 0, "kind": "attribute", "label": sign, "attribute": "遮挡", "to": "大概"})
+        self.assertIn("遮挡 of 标志牌(圆牌) has no value '大概' in m.attributes.json", self.create()[2])
+        self.write({"file": "c.json", "shape": 0, "kind": "attribute", "label": sign, "attribute": "颜色", "to": "红"})
+        self.assertIn("标志牌(圆牌) has no attribute '颜色'", self.create()[2])
+        self.write({"file": "c.json", "shape": 0, "kind": "attribute", "label": sign, "attribute": "遮挡"})
+        self.assertIn("an attribute suggestion needs attribute and to", self.create()[2])
+
+    def test_the_viewer_shows_the_neighboring_frames_and_writes_drawn_boxes(self):
+        sign = "标志牌(圆牌)"
+        self.write({"file": "b.json", "shape": 0, "kind": "class", "label": sign, "to_label": "龙门架A"})
+        self.assertEqual(self.create()[0], 0)
+        viewer = review_viewer.Viewer(self.repo, self.root, "s", blind=False)
+        # 前后帧来自同一采集组（按文件名排序），不限于复核集中的图片
+        around = viewer.neighbors(0)
+        self.assertEqual((around["previous"]["image"], around["next"]["image"]), ("a.jpg", "c.jpg"))
+        self.assertEqual((around["previous"]["review_index"], around["previous"]["shapes"][0]["label"]), (None, sign))
+        self.assertEqual(viewer.neighbor_path(0, "next"), self.source() / "c.jpg")
+        with self.assertRaises(LookupError):
+            viewer.neighbor_path(0, "sideways")
+
+        key = "batch-01/b.jpg"
+        added = viewer.add({"image": key, "shape": {"label": "防撞桶", "box": [10, 10, 60, 70], "attributes": {}}})["added"]
+        self.assertEqual(list(added), ["n0001"])
+        viewer.add({"image": key, "shape": {"label": "防撞桶", "box": [100, 10, 160, 70]}})
+        viewer.add({"remove": "n0002"})
+        with self.assertRaisesRegex(TrainError, "unknown class"):
+            viewer.add({"image": key, "shape": {"label": "新类别", "box": [1, 1, 9, 9]}})
+        self.assertIn("1 boxes drawn (1 not applied)", self.train("review")[1])
+        self.assertIn("has 1 decisions that are not applied", self.train("prepare", "m")[1])
+        # 没有任何决定时，画的框也写回（同样核对来源没有在别处改过）
+        code, out, err = self.train("review", "apply", "s")
+        self.assertEqual(code, 0, err)
+        self.assertIn("drawn     1 new boxes added", out)
+        self.assertEqual([(s["label"], s["points"][0]) for s in self.shapes("b")],
+                         [(sign, self.shapes("a")[0]["points"][0]), ("防撞桶", [10, 10])])
+        with self.assertRaisesRegex(TrainError, "applied already"):
+            viewer.add({"remove": "n0001"})
+        self.assertIn("wrote 0 annotations back", self.train("review", "apply", "s")[1])   # 再次 apply 不重复写入
+        self.assertEqual(len(self.shapes("b")), 2)
+
+    def test_the_viewer_serves_the_neighboring_frames_and_takes_drawn_boxes_over_http(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        self.write({"file": "b.json", "shape": 0, "kind": "delete", "label": "标志牌(圆牌)"})
+        self.assertEqual(self.create()[0], 0)
+        server, viewer = review_viewer.make_server(self.repo, self.root, "s", 0, host="127.0.0.1")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            around = json.loads(urllib.request.urlopen(f"{base}/api/neighbors/0").read())
+            self.assertEqual((around["previous"]["image"], around["next"]["image"]), ("a.jpg", "c.jpg"))
+            self.assertEqual(urllib.request.urlopen(f"{base}/api/frame/0/next").read(),
+                             (self.source() / "c.jpg").read_bytes())
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(f"{base}/api/frame/0/sideways")
+            self.assertEqual(caught.exception.code, 404)
+            body = json.dumps({"image": "batch-01/b.jpg", "shape": {"label": "防撞桶", "box": [5, 5, 50, 50]}}).encode()
+            request = urllib.request.Request(f"{base}/api/added", data=body, headers={"Content-Type": "application/json"})
+            self.assertEqual(list(json.loads(urllib.request.urlopen(request).read())["added"]), ["n0001"])
+            self.assertIn("n0001", json.loads(urllib.request.urlopen(f"{base}/api/review").read())["added"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            viewer.lock_file.close()
+
     def test_contradicting_or_empty_suggestions_are_skipped(self):
         sign = "标志牌(圆牌)"
         self.write({"file": "a.json", "shape": 0, "kind": "delete", "label": sign},

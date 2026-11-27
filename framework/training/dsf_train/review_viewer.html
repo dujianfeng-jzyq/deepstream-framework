@@ -25,8 +25,17 @@
   button:hover { border-color: var(--accent); }
   button.chosen { border-color: var(--accent); background: #24404d; }
   main { display: grid; grid-template-columns: 1fr 320px; min-height: 0; }
-  #stage { position: relative; min-width: 0; min-height: 0; }
+  #stage { display: grid; grid-template-rows: 1fr auto; min-width: 0; min-height: 0; }
+  #view { position: relative; min-height: 0; }
   #canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+  #canvas.drawing { cursor: cell; }
+  #frames { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; height: 26vh; padding: 4px 0 0;
+    border-top: 1px solid var(--line); }
+  .frame { position: relative; min-width: 0; margin: 0; }
+  .frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+  .frame figcaption { position: absolute; left: 6px; top: 4px; padding: 1px 6px; border-radius: 3px; font-size: 12px;
+    background: rgba(0, 0, 0, 0.6); color: var(--muted); pointer-events: none; }
+  #drawn button { padding: 0 5px; margin-left: 4px; }
   #banner { position: absolute; left: 12px; top: 10px; padding: 4px 8px; border-radius: 4px;
     background: rgba(0, 0, 0, 0.6); pointer-events: none; }
   aside { overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); padding: 8px 10px; font-size: 13px; }
@@ -85,13 +94,20 @@
     <span class="muted" id="position"></span>
   </header>
   <main>
-    <div id="stage"><canvas id="canvas"></canvas><div id="banner"></div></div>
+    <div id="stage">
+      <div id="view"><canvas id="canvas"></canvas><div id="banner"></div></div>
+      <div id="frames" title="同一采集组中的前一帧与后一帧（P 显示或隐藏）；点击跳到那张图的条目">
+        <figure class="frame"><canvas id="frame-previous"></canvas><figcaption id="caption-previous"></figcaption></figure>
+        <figure class="frame"><canvas id="frame-next"></canvas><figcaption id="caption-next"></figcaption></figure>
+      </div>
+    </div>
     <aside>
       <canvas id="thumb" title="点击：整帧（F）"></canvas>
       <div class="kv" id="info"></div>
       <div class="line"><span class="h">标注 <span class="swatch" style="background: var(--labeled)"></span></span><span id="labeled"></span></div>
       <div class="line"><span class="h" id="candidates-title">模型 <span class="swatch" style="background: var(--predicted)"></span></span><div id="candidates"></div></div>
       <div class="line"><span class="h">决定</span><div id="decision"></div></div>
+      <div class="line hidden" id="drawn-line"><span class="h">新框</span><div id="drawn"></div></div>
       <div id="edit" class="hidden">
         <div class="field"><span>类别</span><select id="e-label"></select></div>
         <div id="e-attributes"></div>
@@ -107,6 +123,8 @@
         <button data-action="undo" title="撤销上一次提交（Ctrl+Z）">撤销 <kbd>U</kbd></button>
         <button data-action="defer" title="转 X-AnyLabeling 整图重标">转标注 <kbd>O</kbd></button>
         <button data-action="clear" title="清除这一条的决定">清除决定 <kbd>C</kbd></button>
+        <button data-action="group" title="采纳同一组的全部建议（拆框的改框与加框等），删框建议按删除">整组采纳 <kbd>⇧A</kbd></button>
+        <button data-action="draw" title="在图上拖出一个新框（建议与模型都没有提到的漏标），选类别后 Enter 加上">画框 <kbd>B</kbd></button>
       </div>
       <details class="help">
         <summary>按键</summary>
@@ -114,7 +132,8 @@
         <kbd>A</kbd> 采纳模型（<kbd>1</kbd> <kbd>2</kbd>… 选第几个候选）· 拖动框的角、边或内部、改类别与属性 ·
         <kbd>D</kbd> 删除标注框 · <kbd>H</kbd> 难例 · <kbd>X</kbd>/<kbd>0</kbd> 标注没问题（直接提交）·
         <kbd>U</kbd>/<kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销上一次提交 · <kbd>←</kbd> <kbd>→</kbd> 上一条 / 下一条 · <kbd>S</kbd> 跳过 ·
-        <kbd>F</kbd> 整帧 · 滚轮缩放。
+        <kbd>F</kbd> 整帧 · 滚轮缩放 · <kbd>P</kbd> 前后帧 · <kbd>Shift</kbd>+<kbd>A</kbd> 整组采纳 ·
+        <kbd>B</kbd> 画新框（拖出后选类别，<kbd>Enter</kbd> 加上）。
       </details>
     </aside>
   </main>
@@ -134,6 +153,7 @@ const KINDS = {
   "suggest-box": "建议改框：复核者给出新的框或类别（A 采用）",
   "suggest-add": "建议加框：复核者认为这里漏标（A 采用，再补属性）",
   "suggest-delete": "建议删框：复核者认为这个框不该有（D 删除）",
+  "suggest-attribute": "建议改属性：复核者给出属性的取值（A 采用）",
 };
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas"), ctx = canvas.getContext("2d");
@@ -150,6 +170,9 @@ let edit = null;               // {label, box, attributes, difficult}：暂存�
 let staged = null;             // 暂存的其他决定（删除、转交、难例）；Enter 才提交
 let drag = null;               // {mode, start, box}
 const images = new Map(), annotations = new Map();
+const neighbors = new Map(), frameImages = new Map();  // 前后帧（§16.3）：图片下标 → {previous, next}
+let framesOn = localStorage.getItem("review-viewer:frames") !== "off";
+let drawMode = false;          // B：下一次在画布上按下开始画新框
 const revealed = new Set();    // 盲审中已显示预测的项
 const firstDecision = new Map(); // 盲审：显示预测之前的决定
 const undo = [];
@@ -282,7 +305,7 @@ function show() {
   if (!order.length) { view = null; panel(); draw(); return; }
   remember();
   const it = item(), index = imageIndex(it);
-  image(index); annotation(index);
+  image(index); annotation(index); loadNeighbors(index);
   // 下一项的图片提前载入
   if (position + 1 < order.length) image(imageIndex(data.items[order[position + 1]]));
   view = null;
@@ -333,7 +356,7 @@ function draw() {
   canvas.width = Math.round(rect.width * ratio); canvas.height = Math.round(rect.height * ratio);
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.fillStyle = color("--bg"); ctx.fillRect(0, 0, rect.width, rect.height);
-  if (!order.length) { banner("没有符合筛选的条目"); drawThumb(); return; }
+  if (!order.length) { banner("没有符合筛选的条目"); drawThumb(); drawFrames(); return; }
   const it = item(), index = imageIndex(it), info = data.images[index], img = image(index);
   if (!view) view = region(it, info);
   if (img.complete && img.naturalWidth) {
@@ -347,6 +370,7 @@ function draw() {
     if (it.labeled && same(shape.box, it.labeled.box) && shape.label === it.labeled.label) continue;
     box(shape.box, color("--context"), [], 1, shape.label);
   }
+  for (const shape of drawnOn(it)) box(shape.box, color("--edit"), [2, 3], 2, `新框 ${shape.label}${shape.applied ? "（已写回）" : ""}`);
   const decision = decisionOf(it), hide = hidden(it);
   if (!hide || it.kind === "extra") {
     it.predicted.forEach((p, i) => {
@@ -370,6 +394,74 @@ function draw() {
   }
   banner(statusText(it));
   drawThumb();
+  drawFrames();
+}
+
+// 前后帧：同一采集组中相邻的图片，显示与主画面相同的区域，只看不改；点击跳到那张图的条目
+async function loadNeighbors(index) {
+  if (neighbors.has(index)) return;
+  neighbors.set(index, { previous: null, next: null });
+  const response = await fetch(`/api/neighbors/${index}`);
+  if (!response.ok) return;
+  neighbors.set(index, await response.json());
+  draw();
+}
+
+function frameImage(index, side) {
+  const key = `${index}/${side}`;
+  if (!frameImages.has(key)) {
+    const img = new Image(); img.onload = () => draw(); img.src = `/api/frame/${index}/${side}`;
+    frameImages.set(key, img);
+  }
+  return frameImages.get(key);
+}
+
+function drawFrames() {
+  $("frames").classList.toggle("hidden", !framesOn);
+  if (!framesOn) return;
+  const index = order.length ? imageIndex(item()) : -1;
+  for (const side of ["previous", "next"]) {
+    const el = $(`frame-${side}`), g = el.getContext("2d"), rect = el.getBoundingClientRect();
+    const ratio = window.devicePixelRatio || 1;
+    el.width = Math.round(rect.width * ratio); el.height = Math.round(rect.height * ratio);
+    g.setTransform(ratio, 0, 0, ratio, 0, 0);
+    g.fillStyle = color("--bg"); g.fillRect(0, 0, rect.width, rect.height);
+    const found = index >= 0 && neighbors.get(index) ? neighbors.get(index)[side] : null;
+    const name = side === "previous" ? "前一帧" : "后一帧";
+    $(`caption-${side}`).textContent = !found ? `${name}：没有` : `${name} ${found.image.replace(/\.[^.]+$/, "")}`
+      + (found.review_index != null ? " · 有条目" : "");
+    if (!found || !view) continue;
+    const img = frameImage(index, side);
+    const scale = Math.min(rect.width / view.w, rect.height / view.h);
+    const ox = (rect.width - view.w * scale) / 2 - view.x * scale, oy = (rect.height - view.h * scale) / 2 - view.y * scale;
+    if (img.complete && img.naturalWidth) {
+      g.imageSmoothingEnabled = scale < 2;
+      g.drawImage(img, ox, oy, img.naturalWidth * scale, img.naturalHeight * scale);
+    }
+    g.font = "12px system-ui, sans-serif"; g.lineWidth = 1.5;
+    for (const shape of found.shapes) {
+      const [x1, y1, x2, y2] = shape.box.map((v, i) => (i % 2 ? oy : ox) + v * scale);
+      g.strokeStyle = color("--labeled"); g.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      const w = g.measureText(shape.label).width + 6;
+      g.fillStyle = "rgba(0, 0, 0, 0.6)"; g.fillRect(x1, y1 - 15, w, 14);
+      g.fillStyle = color("--labeled"); g.fillText(shape.label, x1 + 3, y1 - 4);
+    }
+  }
+}
+
+function jumpToFrame(side) {
+  if (!order.length) return;
+  const found = (neighbors.get(imageIndex(item())) || {})[side];
+  if (!found) return;
+  if (found.review_index == null) return toast("这一帧没有条目，只能看");
+  if (pending()) return toast("有未提交的改动：Enter 提交，Esc 放弃");
+  const at = order.findIndex((i) => imageIndex(data.items[i]) === found.review_index);
+  if (at < 0) return toast("这一帧的条目不在当前筛选中（或都已决定）");
+  position = at; show();
+}
+
+function drawnOn(it) {
+  return Object.values(data.added || {}).filter((a) => a.source === it.source && a.image === it.image);
 }
 
 function same(a, b) { return a.every((v, i) => Math.abs(v - b[i]) < 0.6); }
@@ -405,7 +497,9 @@ function banner(text) { $("banner").textContent = text; $("banner").style.displa
 function statusText(it) {
   if (data.applied[it.id]) return `已写回（${data.applied[it.id].result}）`;
   const d = decisionOf(it);
+  if (edit && edit.added) return "新框：可以接着拖框，在右侧选类别与属性；Enter 加上（不离开这一条），Esc 放弃";
   if (edit) return edit.label ? "未提交：可以接着拖框、改类别与属性；Enter 提交并下一条，Esc 放弃" : "未提交：先在右侧选类别，再 Enter 提交";
+  if (drawMode) return "画框：在图上拖出新框（Esc 取消）";
   if (staged) return `未提交：${describe(it, staged)}；Enter 提交并下一条，Esc 放弃`;
   if (hidden(it)) return "盲审：先做决定，再显示模型的答案";
   return d ? `已决定：${describe(it, d)}` : "";
@@ -475,8 +569,22 @@ function panel() {
     const a = b.dataset.action;
     const shown = staged || (edit ? { action: "edit", hard: edit.difficult } : d);
     b.classList.toggle("chosen", Boolean(shown && (shown.action === a || (a === "hard" && shown.hard))));
-    b.disabled = !!data.applied[it.id] && a !== "undo"
-      || (a === "accept" && (!it.predicted.length || hide && it.kind !== "extra")) || (a === "delete" && !it.labeled);
+    b.disabled = !!data.applied[it.id] && !["undo", "draw"].includes(a)
+      || (a === "accept" && (!it.predicted.length || hide && it.kind !== "extra")) || (a === "delete" && !it.labeled)
+      || (a === "group" && !it.group);
+    if (a === "draw") b.classList.toggle("chosen", drawMode || Boolean(edit && edit.added));
+  }
+  const drawn = drawnOn(it), holder = $("drawn"); holder.innerHTML = "";
+  $("drawn-line").classList.toggle("hidden", !drawn.length);
+  for (const [id, shape] of Object.entries(data.added || {})) {
+    if (shape.source !== it.source || shape.image !== it.image) continue;
+    const row = document.createElement("div");
+    row.textContent = `${shape.label} [${shape.box.map((v) => v.toFixed(0)).join(", ")}]${shape.applied ? "（已写回）" : ""}`;
+    if (!shape.applied) {
+      const remove = document.createElement("button"); remove.textContent = "✕"; remove.title = "删去这个新框";
+      remove.onclick = () => removeDrawn(id); row.append(remove);
+    }
+    holder.append(row);
   }
   editPanel();
 }
@@ -552,11 +660,16 @@ async function decide(decision) {
 async function revert() {
   const last = undo.pop();
   if (!last) return toast("没有可撤销的决定");
-  const response = await fetch("/api/decision", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ id: last.id, decision: last.previous }) });
-  const result = await response.json();
-  if (!response.ok) return toast(result.error || "撤销失败");
-  data.decisions = result.decisions; data.applied = result.applied;
+  if (last.added) { await removeDrawn(last.added); return; }
+  const entries = last.group || [last];
+  for (const entry of [...entries].reverse()) {
+    const response = await fetch("/api/decision", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: entry.id, decision: entry.previous }) });
+    const result = await response.json();
+    if (!response.ok) return toast(result.error || "撤销失败");
+    data.decisions = result.decisions; data.applied = result.applied;
+  }
+  last.id = entries[0].id;
   // 筛选不变：撤销的项（“只看未决定”时它已不在列表里）重新排进列表；不符合当前筛选的也临时排进来，
   // 下次重新筛选时才去掉
   const index = data.items.findIndex((i) => i.id === last.id);
@@ -619,17 +732,78 @@ function act(action) {
   }
   else if (action === "defer") stage({ action: "defer" });
   else if (action === "clear") { discard(); decide(null); }
+  else if (action === "group") acceptGroup();
+  else if (action === "draw") toggleDraw();
   else if (action === "undo") { discard(); revert(); }
 }
 
 function saveEdit() {
   if (!edit) return;
   if (!$("e-label").value) return toast("先在右侧选择类别");
+  if (edit.added) return saveDrawn();
   const { origin, ...shape } = edit;
   shape.label = $("e-label").value; shape.difficult = $("e-difficult").checked;
   if (origin && JSON.stringify(shape) === origin.shape) return decide({ action: "accept", candidate: origin.candidate });
   decide({ action: "edit", shape: { label: $("e-label").value, box: edit.box.map((v) => Math.round(v * 100) / 100),
     attributes: edit.attributes, difficult: $("e-difficult").checked } });
+}
+
+// 画新框（B）：不属于任何条目，写回这张图片时一起加入（§16.3）；加上之后留在这一条
+async function postAdded(body) {
+  const response = await fetch("/api/added", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body) });
+  const result = await response.json();
+  if (!response.ok) { toast(result.error || "新框没有保存"); return null; }
+  return result.added;
+}
+
+async function saveDrawn() {
+  const before = new Set(Object.keys(data.added || {}));
+  const added = await postAdded({ image: data.images[imageIndex(item())].key, shape: { label: $("e-label").value,
+    box: edit.box.map((v) => Math.round(v * 100) / 100), attributes: edit.attributes, difficult: $("e-difficult").checked } });
+  if (!added) return;
+  data.added = added;
+  const id = Object.keys(added).find((k) => !before.has(k));
+  if (id) undo.push({ added: id });
+  edit = null; panel(); draw(); toast("已加上新框，写回这张图片时一起写入", true);
+}
+
+async function removeDrawn(id) {
+  const added = await postAdded({ remove: id });
+  if (added) { data.added = added; panel(); draw(); }
+}
+
+function toggleDraw() {
+  if (!order.length) return;
+  if (pending()) return toast("有未提交的改动：Enter 提交，Esc 放弃");
+  drawMode = !drawMode; canvas.classList.toggle("drawing", drawMode); panel(); draw();
+}
+
+// 整组采纳（Shift+A）：同一张图片、同一组的建议一起决定（拆框的改框与加框不会只做一半）；删框建议按删除
+async function acceptGroup() {
+  const it = item();
+  if (!it) return;
+  if (!it.group) return act("accept");
+  if (pending()) return toast("有未提交的改动：Enter 提交，Esc 放弃");
+  const members = data.items.filter((i) => i.group === it.group && i.source === it.source && i.image === it.image
+    && !data.applied[i.id]);
+  const done = [];
+  for (const m of members) {
+    const decision = m.kind === "suggest-delete" ? { action: "delete" }
+      : m.predicted.length ? { action: "accept", candidate: 0 } : null;
+    if (!decision) continue;
+    const previous = decisionOf(m);
+    const response = await fetch("/api/decision", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: m.id, decision }) });
+    const result = await response.json();
+    if (!response.ok) { toast(result.error || "决定没有保存"); break; }
+    data.decisions = result.decisions; data.applied = result.applied;
+    done.push({ id: m.id, previous });
+  }
+  if (!done.length) return;
+  undo.push({ group: done });
+  toast(`整组 ${it.group}：采纳 ${done.length} 条（U 一起撤销）`, true);
+  next();
 }
 
 // 鼠标：拖动角点、边或框内部编辑；不在编辑时从标注框（多检时从模型的框）开始
@@ -647,6 +821,13 @@ canvas.addEventListener("mousedown", (event) => {
   if (!order.length) return;
   const it = item();
   const cx = event.offsetX, cy = event.offsetY;
+  if (drawMode && !edit) {
+    const [x, y] = toImage(cx, cy);
+    drawMode = false; canvas.classList.remove("drawing");
+    edit = { added: true, label: "", box: [x, y, x, y], attributes: {}, difficult: false };
+    drag = { mode: "h4", start: [x, y], box: [x, y, x, y] };   // 从按下的点拖右下角
+    panel(); draw(); return;
+  }
   let target = edit ? edit.box : it.labeled ? it.labeled.box : it.predicted[0] && it.predicted[0].box;
   if (!target || data.applied[it.id]) return;
   const mode = hit(target, cx, cy);
@@ -686,6 +867,7 @@ canvas.addEventListener("wheel", (event) => {
 }, { passive: false });
 
 thumb.addEventListener("click", () => { fullFrame = !fullFrame; view = null; draw(); });
+for (const side of ["previous", "next"]) $(`frame-${side}`).addEventListener("click", () => jumpToFrame(side));
 for (const b of document.querySelectorAll("#actions button")) b.onclick = () => act(b.dataset.action);
 $("e-save").onclick = saveEdit;
 $("e-cancel").onclick = discard;
@@ -704,8 +886,10 @@ window.addEventListener("keydown", (event) => {
   else if (key === "s") next();
   else if (key === "f") { fullFrame = !fullFrame; view = null; draw(); }
   else if (key === "enter") commit();
-  else if (key === "escape") discard();
-  else if (key === "a") act("accept");
+  else if (key === "escape") { drawMode = false; canvas.classList.remove("drawing"); discard(); }
+  else if (key === "a") event.shiftKey ? act("group") : act("accept");
+  else if (key === "b") act("draw");
+  else if (key === "p") { framesOn = !framesOn; localStorage.setItem("review-viewer:frames", framesOn ? "on" : "off"); draw(); }
   else if (key === "x" || key === "0") act("keep");   // 0：标注框，1、2…：模型的候选
   else if (/^[1-9]$/.test(key)) {
     const i = Number(key) - 1, it = item();
