@@ -232,6 +232,20 @@ class HeadsDatasetTest(HeadsTestCase):
         self.assertTrue(all(path.is_file() for path, _ in found))
         self.assertEqual(torchvision_backend.view_record(view)["heads"], models.heads(self.st()))
 
+    def test_labels_the_parent_masks_or_ignores_are_not_errors(self):
+        """父模型涂灰（data.mask.classes）与丢弃（data.ignore_classes，这里是“待定”）的标签不是父类别，二级模型读取时忽略。"""
+        self.labeled_groups()
+        [group] = groups_in("test", 1)
+        boxes(self.source() / f"{group}.json", [(PARENT, [10, 10, 110, 90], {"破损": "否", "数量": "一个"}),
+                                                ("忽略", [200, 50, 260, 130], {}), ("待定", [300, 50, 360, 130], {})])
+        code, _, err = self.train("prepare", "st")
+        self.assertNotEqual(code, 0)
+        self.assertIn("unknown class '忽略'", err)
+        self.assertNotIn("待定", err)
+        self.set_mask("{classes: [忽略]}")
+        code, out, err = self.train("prepare", "st")
+        self.assertEqual(code, 0, err)
+
     def test_unknown_values_are_errors_and_missing_test_values_are_reported(self):
         self.labeled_groups()
         [group] = groups_in("test", 1)

@@ -21,6 +21,7 @@ from pathlib import Path
 from dsf_deploy import models
 
 from . import backends, paths, sources, split, tasks, xanylabeling
+from . import spec as specs
 from .errors import TrainError
 
 SCHEMA = 1
@@ -37,6 +38,16 @@ class Result:
     ignored_shapes: Counter = field(default_factory=Counter)  # 不收入的形状：原因 → 数量
 
 
+def parent_unused_labels(repo: Path, spec: dict) -> set[str]:
+    """二级模型的裁剪只来自父类别：父模型涂灰（data.mask.classes）与丢弃（data.ignore_classes）的标签
+    （例如“忽略”“待定”）不是父类别，读取时忽略，不当作未知类别报错。一级模型返回空集。"""
+    parent = (spec.get("cascade") or {}).get("parent")
+    if not parent:
+        return set()
+    data = specs.load(repo, parent)["data"]
+    return set(data.get("ignore_classes") or []) | set((data.get("mask") or {}).get("classes") or [])
+
+
 def prepare(repo: Path, root: Path, spec: dict) -> Result:
     """类别依赖（§15.1）先于读取标注检查：模型的类别必须都在每个来源中。"""
     task = tasks.get(spec["task"])
@@ -49,7 +60,7 @@ def prepare(repo: Path, root: Path, spec: dict) -> Result:
     if problems:
         raise TrainError("\n".join(problems))
     params = data["split"]
-    declared_ignore = set(data.get("ignore_classes") or [])
+    declared_ignore = set(data.get("ignore_classes") or []) | parent_unused_labels(repo, spec)
     samples, problems = [], []
     skipped, ignored = Counter(), Counter()
     for source in data["sources"]:
