@@ -1,5 +1,5 @@
-"""按项决定的复核集（docs/training.md §16.2）：一项是一个框上模型与标注的不一致，人在查看器中逐项决定，
-apply 按决定写回来源。
+"""按项决定的复核集（docs/training.md §16.2）：一项是一个框上模型与标注的不一致，或者外部复核者对一个框的
+修改建议（§16.7），人在查看器中逐项决定，apply 按决定写回来源。
 
 reviews/<名称>/
   review.json      复核项与创建时的状态，创建后不再改变
@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import paths, xanylabeling
+from . import paths, sources, xanylabeling
 from .errors import TrainError
 from .tasks import detect
 
@@ -73,6 +73,165 @@ def create(target: Path, model: str, run: str, dataset_id: str, task: str, attri
     paths.write_json(target / RECORD, record)
     paths.write_json(target / DECISIONS, {"decisions": {}, "applied": {}, "sha256": {}})
     return len(items), skipped
+
+
+# 建议文件（§16.7）的 kind → 复核项的类型。
+SUGGESTIONS = {"class": "suggest-class", "box": "suggest-box", "missing": "suggest-add", "delete": "suggest-delete"}
+CONFIDENCE = {"high": 1.0, "medium": 0.5}
+
+
+def suggest(target: Path, model: str, by: str, classes: list[str], suggestions: list[dict], root: Path,
+            default_source: str | None) -> tuple[int, list[str]]:
+    """外部复核者（人或视觉代理）对检测标注的修改建议 → 复核集，返回 (项数, 跳过的建议及原因)。
+    suggestions 是建议文件的各行（已解析，带行号 "_line"）。建议指向的形状按下标找到，类别要与来源当前的标注
+    相同，否则跳过：建议之后标注被改过。同一个形状的改类与改框合为一项（写回时一个标注框只能属于一项）；
+    对同一个形状自相矛盾的建议（删除又修改、两个不同的改法）跳过。"""
+    skipped: list[str] = []
+    images: dict[str, dict] = {}
+    by_shape: dict[tuple[str, int], list[dict]] = {}
+    added: list[tuple[str, dict]] = []
+
+    def skip(entry: dict, reason: str) -> None:
+        skipped.append(f"line {entry['_line']}: {reason}")
+
+    for entry in suggestions:
+        kind = entry.get("kind")
+        if kind not in SUGGESTIONS:
+            raise TrainError(f"line {entry['_line']}: kind must be one of {', '.join(SUGGESTIONS)}")
+        source = entry.get("source") or default_source
+        if not source:
+            raise TrainError(f"line {entry['_line']}: no source (give --source or a source field)")
+        key = _suggested_image(root, source, str(entry.get("image") or entry.get("file") or ""), images)
+        if key is None:
+            skip(entry, f"no image {entry.get('image') or entry.get('file')!r} with an annotation in source {source}")
+            continue
+        info = images[key]
+        for field_ in ("to_label",) if kind == "class" else ("label",) if kind == "missing" else ():
+            if entry.get(field_) not in classes:
+                raise TrainError(f"line {entry['_line']}: {field_} {entry.get(field_)!r} is not a class of {model}")
+        if kind == "box" and entry.get("to_label") is not None and entry["to_label"] not in classes:
+            raise TrainError(f"line {entry['_line']}: to_label {entry['to_label']!r} is not a class of {model}")
+        if kind in ("box", "missing"):
+            entry = {**entry, "box": _suggested_box(entry, info)}
+        if kind == "missing":
+            added.append((key, entry))
+            continue
+        index = entry.get("shape")
+        shapes = info["annotation"].shapes
+        if not isinstance(index, int) or not 0 <= index < len(shapes):
+            skip(entry, f"{key} has no shape {index!r}")
+        elif shapes[index].label != entry.get("label") or shapes[index].shape_type != detect.SHAPE:
+            skip(entry, f"shape {index} of {key} is {shapes[index].label}, not {entry.get('label')!r}: the annotation "
+                        "changed since the suggestion")
+        elif not detect.rectangle(shapes[index], info["annotation"])[0]:
+            skip(entry, f"shape {index} of {key} is not a valid rectangle")
+        else:
+            by_shape.setdefault((key, index), []).append(entry)
+
+    items = []
+    for (key, index), entries in by_shape.items():
+        item = _shape_suggestion(images[key], index, entries)
+        if item is None:
+            for entry in entries:
+                skip(entry, f"changes nothing or contradicts another suggestion for shape {index} of {key}")
+        else:
+            items.append((key, item))
+    for key, entry in added:
+        candidate = {"label": entry["label"], "box": entry["box"], "score": _score(entry)}
+        if isinstance(entry.get("attributes"), dict):
+            candidate["attributes"] = {str(k): str(v) for k, v in entry["attributes"].items()}
+        items.append((key, {"kind": SUGGESTIONS["missing"], "labeled": None, "predicted": [candidate],
+                            **_details([entry])}))
+    # 同一张图片、同一组（例如拆框的改框与加框）的项相邻，便于连着看。
+    items.sort(key=lambda pair: (pair[0], pair[1].get("group") or "", pair[1]["_line"]))
+    record_items = []
+    for key, item in items:
+        info = images[key]
+        record_items.append({"id": f"{len(record_items) + 1:05d}", "source": info["source"], "image": info["image"],
+                             "split": "-", **{k: v for k, v in item.items() if k != "_line"}})
+    if not record_items:
+        return 0, skipped
+    used = {f"{item['source']}/{item['image']}" for item in record_items}
+    record = {"schema": SCHEMA, "type": TYPE, "model": model, "run": None, "by": by, "dataset": None,
+              "task": "detect", "attribute": None, "created_at": _now(),
+              "images": {key: {k: v for k, v in info.items() if k != "annotation"}
+                         for key, info in images.items() if key in used},
+              "items": record_items}
+    target.mkdir(parents=True)
+    paths.write_json(target / RECORD, record)
+    paths.write_json(target / DECISIONS, {"decisions": {}, "applied": {}, "sha256": {}})
+    return len(record_items), skipped
+
+
+def _suggested_image(root: Path, source: str, name: str, images: dict) -> str | None:
+    """建议中的图片名（图像名或标注名）→ images 的键；第一次遇到时读入标注。"""
+    directory = paths.source_dir(root, source)
+    stem = Path(name).stem if name.endswith(".json") else None
+    for image in images.values():
+        if image["source"] == source and (image["image"] == name or Path(image["image"]).stem == stem):
+            return f"{source}/{image['image']}"
+    found = [n for n in sources.read_record(directory)["images"] if n == name or Path(n).stem == stem]
+    if len(found) != 1:
+        return None
+    path = xanylabeling.annotation_path(directory / found[0])
+    if not path.is_file():
+        return None
+    annotation = xanylabeling.read(path)
+    key = f"{source}/{found[0]}"
+    images[key] = {"source": source, "image": found[0], "width": annotation.width, "height": annotation.height,
+                   "sha256": paths.sha256(path), "annotation": annotation}
+    return key
+
+
+def _suggested_box(entry: dict, image: dict) -> list[float]:
+    box = entry.get("box")
+    if not isinstance(box, list) or len(box) != 4 or not all(isinstance(v, (int, float)) for v in box):
+        raise TrainError(f"line {entry['_line']}: box must be [x1, y1, x2, y2]")
+    x1, y1, x2, y2 = (round(min(max(float(v), 0.0), limit), 2)
+                      for v, limit in zip(box, (image["width"], image["height"]) * 2))
+    if x2 - x1 < 1 or y2 - y1 < 1:
+        raise TrainError(f"line {entry['_line']}: box {box} is smaller than one pixel inside the image")
+    return [x1, y1, x2, y2]
+
+
+def _score(entry: dict) -> float:
+    return CONFIDENCE.get(entry.get("confidence"), CONFIDENCE["medium"])
+
+
+def _details(entries: list[dict]) -> dict:
+    """项上给人看的说明：理由、把握、分组（几条建议合为一项时连起来）。"""
+    notes = [e["note"] for e in entries if e.get("note")]
+    groups = [e["group"] for e in entries if e.get("group")]
+    return {"score": max(_score(e) for e in entries), "note": "；".join(dict.fromkeys(notes)),
+            "confidence": max((e.get("confidence") or "medium" for e in entries), key=lambda c: CONFIDENCE.get(c, 0)),
+            "group": groups[0] if groups else None, "_line": min(e["_line"] for e in entries)}
+
+
+def _shape_suggestion(image: dict, index: int, entries: list[dict]) -> dict | None:
+    """一个形状上的建议 → 一项；自相矛盾时 None。"""
+    annotation = image["annotation"]
+    shape = annotation.shapes[index]
+    box = detect.rectangle(shape, annotation)[0]
+    labeled = {"label": shape.label, "box": box, "shape": index, "attributes": dict(shape.attributes),
+               "difficult": shape.difficult}
+    kinds = {e["kind"] for e in entries}
+    if "delete" in kinds:
+        if len(entries) > 1 and kinds != {"delete"}:
+            return None
+        return {"kind": SUGGESTIONS["delete"], "labeled": labeled, "predicted": [], **_details(entries)}
+    labels = {e["to_label"] for e in entries if e["kind"] == "class"} | \
+        {e["to_label"] for e in entries if e["kind"] == "box" and e.get("to_label")}
+    boxes = {tuple(e["box"]) for e in entries if e["kind"] == "box"}
+    if len(labels) > 1 or len(boxes) > 1:
+        return None
+    label = labels.pop() if labels else shape.label
+    new_box = list(boxes.pop()) if boxes else box
+    if label == shape.label and new_box == box:
+        return None
+    kind = SUGGESTIONS["box"] if new_box != box else SUGGESTIONS["class"]
+    return {"kind": kind, "labeled": labeled,
+            "predicted": [{"label": label, "box": new_box, "score": max(_score(e) for e in entries)}],
+            **_details(entries)}
 
 
 def load(target: Path) -> tuple[dict, dict]:
@@ -203,9 +362,10 @@ def apply(target: Path, root: Path) -> Applied:
                 candidate = item["predicted"][decision["candidate"]]
                 if "value" in candidate:            # 二级分类与提议：填上取值（多头：这一项的属性）
                     raw.setdefault("attributes", {})[item.get("attribute") or attribute] = candidate["value"]
-                elif raw is None:                   # 多检：增加这个框
+                elif raw is None:                   # 多检、建议加框：增加这个框（建议可以带上属性）
                     raw = xanylabeling.new_shape(candidate["label"], detect.SHAPE,
                                                  xanylabeling.rectangle_points(candidate["box"]))
+                    raw["attributes"] = dict(candidate.get("attributes") or {})
                     added.append(raw)
                 else:
                     raw["label"] = candidate["label"]

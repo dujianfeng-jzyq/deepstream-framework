@@ -78,6 +78,34 @@ def propose(root: Path, name: str, model: str, run: str, attribute: str,
     return target, count, skipped
 
 
+def suggest(root: Path, name: str, model: dict, suggestions_file: Path, source: str | None,
+            by: str) -> tuple[Path, int, list[str]]:
+    """建议文件（JSON Lines，§16.7）→ 按项决定的复核集，返回 (目录, 项数, 跳过的建议及原因)。"""
+    if model["task"] != "detect":
+        raise TrainError(f"suggestions are for detection labels; {model['id']} is a {model['task']} model")
+    entries = []
+    try:
+        lines = suggestions_file.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise TrainError(f"cannot read {suggestions_file}: {error}") from error
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError as error:
+            raise TrainError(f"{suggestions_file} line {number}: not JSON ({error})") from error
+        if not isinstance(entry, dict):
+            raise TrainError(f"{suggestions_file} line {number}: a suggestion must be a JSON object")
+        entries.append({**entry, "_line": number})
+    if not entries:
+        raise TrainError(f"{suggestions_file} has no suggestions")
+    target = directory(root, name)
+    _replaceable(target, name)
+    count, skipped = review_items.suggest(target, model["id"], by, model["classes"], entries, root, source)
+    return target, count, skipped
+
+
 def _replaceable(target: Path, name: str) -> None:
     """已有同名复核集时，有未写回的修改或决定则拒绝，否则删除它。"""
     if (target / RECORD).is_file():

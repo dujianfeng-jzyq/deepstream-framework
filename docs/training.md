@@ -34,7 +34,7 @@
 | 7 | `train publish <模型> <run>` | 门槛 → 导出 → 验证 → 写入 `models/<模型>/` |
 
 有新数据时做 2–7（向模型已有的来源继续导入时没有 3）；修改类别或属性时做 3–7。`train prepare <模型>` 单独准备数据集、不训练：不需要 GPU，用来在长时间训练之前看清哪些图片会进入、改正标注问题。二级模型在父模型之后训练与发布。
-`train accept`（批量勾选旧标注）、`train regroup`（把同一地点的多次采集并为一个采集组，§5.1）、`train eval --errors` 与 `train review`（找出模型与标注不一致的框，在查看器中逐项改正，§16）是辅助命令。
+`train accept`（批量勾选旧标注）、`train regroup`（把同一地点的多次采集并为一个采集组，§5.1）、`train normalize`（把来源的标注改写成规范格式，§5.2）、`train eval --errors` 与 `train review`（找出模型与标注不一致的框，或者导入外部复核者的修改建议，在查看器中逐项改正，§16）是辅助命令。
 
 **从零开始训练第一版：**
 
@@ -151,6 +151,8 @@ ONNX 用 Git LFS 存放（`.gitattributes` 中的 `models/*/artifacts/*.onnx`）
 - `difficult` 记入 manifest；训练照常使用，评估时可以按它分片。
 
 读取器的测试使用真实保存的样例文件；升级 X-AnyLabeling 版本时补充该版本的样例。
+
+**规范格式：`train normalize <来源> [--dry-run]`。** 来源中的标注可能来自不同版本的 X-AnyLabeling 或其他工具（2.5.4 只写矩形的两个点，4.3 多出顶层字段，预标注脚本写入自己的记录与属性置信度）。这个命令把来源的全部标注改写成 4.0.6 的字段与顺序：顶层 `version`、`flags`、`checked`、`shapes`、`imagePath`、`imageData`（清空）、`imageHeight`、`imageWidth`、`description`；形状 `label`、`score`、`points`、`group_id`、`description`、`difficult`、`shape_type`、`flags`、`attributes`、`kie_linking`，矩形的点改为四个角点。其他字段去掉，缺的补默认值；`score`（预标注模型给这个框的置信度）有就保留，用来知道框是怎么来的。只改写法：改写前后读到的类别、框、属性、`difficult` 与勾选状态必须相同，否则这个文件不写并报错。已经规范的文件不动（不改修改时间）。
 
 ### 5.3 第一版模型：还没有任何发布
 
@@ -524,7 +526,7 @@ reviews/<名称>/
   decisions.json   查看器写入的决定，每次决定后原子替换；apply 的结果也记在这里
 ```
 
-复核项：`{id, source, image, split, kind, score, labeled, predicted}`。`labeled` 是标注中的形状（类别、框、属性，以及它在 `shapes` 中的位置），多检时为空；`predicted` 是候选组：一个或多个模型的形状（类别或属性取值、框、置信度），按置信度排列，漏检时为空；二级分类与提议只有一个候选。类型有 `class`、`duplicate`、`loose`、`extra`、`missed` 与预标注提议的 `proposal`。图片与标注都直接从来源读取，复核集不复制图像。
+复核项：`{id, source, image, split, kind, score, labeled, predicted}`。`labeled` 是标注中的形状（类别、框、属性，以及它在 `shapes` 中的位置），多检时为空；`predicted` 是候选组：一个或多个模型的形状（类别或属性取值、框、置信度），按置信度排列，漏检时为空；二级分类与提议只有一个候选。类型有 `class`、`duplicate`、`loose`、`extra`、`missed`，预标注提议的 `proposal`（§16.5），以及修改建议的 `suggest-class`、`suggest-box`、`suggest-add`、`suggest-delete`（§16.7）。图片与标注都直接从来源读取，复核集不复制图像。
 
 决定：先用键或鼠标在当前项上操作（暂存，画面上标“未提交”），`Enter` 提交并进入下一项，`Esc` 放弃；什么都没暂存时 `Enter` 就是保留标注（已有决定的项只前进，不覆盖）。有未提交的改动时不能离开这一项。
 
@@ -570,5 +572,36 @@ reviews/<名称>/
 1. 检测的 `--errors`：配对、排序与报告，复核集先按 §16.4 的 X-AnyLabeling 目录建立，立刻可用。**已实现**
 2. 复核集的 `review.json`/`decisions.json`、`train review apply` 按决定写回，以及查看器；二级分类与检测的 `--errors` 都改用它，`scripts/train.sh` 映射端口。**已实现**
 3. 预标注提议改用查看器（§16.5）。**已实现**
+4. 外部复核者的修改建议（§16.7）。**已实现**
 
 配对、复核集与写回是纯 Python，可以在 builder 中测试；查看器的页面在 builder 中用 HTTP 接口测试，交互在训练机上验证。
+
+### 16.7 修改建议：`train review create <名称> --from <建议文件> --model <id> [--source <来源>] [--by <复核者>]`
+
+标注之外的复核者（另一个人，或者按标注规范看图的视觉代理，例如 codex）逐框看图后提出的修改，也用同一种复核集与查看器决定：复核者只写建议文件，不改来源；人在查看器中逐条采用或否决，只有有决定的项写回。默认不是采用，所以没看过的建议不会进入标注；`apply` 按类型报告采用与否决的数量，就是这个复核者建议的正确率，可以用来判断以后它的哪类建议能放心交给它。只用于检测模型的标注。
+
+建议文件是 JSON Lines，每行一条：
+
+```json
+{"file": "20261029_102321_00000036.json", "shape": 2, "kind": "box", "label": "标志牌(圆形)",
+ "to_label": "标志牌(圆形)", "box": [1099, 423, 1179, 456], "group": "102321_36-a",
+ "confidence": "high", "note": "圆牌下方的矩形附牌单独框"}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `file` 或 `image` | 图片：图像名，或同名标注的文件名 |
+| `source` | 来源；没有时用 `--source` |
+| `kind` | `class`（改类）、`box`（改框，可以同时改类）、`missing`（加框）、`delete`（删框） |
+| `shape` | 建议针对的形状在 `shapes` 中的下标（从 0 起）；`missing` 为空 |
+| `label` | 这个形状现在的类别；`missing` 是新框的类别 |
+| `to_label` | `class` 必填，`box` 可选：建议的类别 |
+| `box` | `box`、`missing`：建议的框 `[x1, y1, x2, y2]`（原图像素），裁剪到图像内 |
+| `attributes` | `missing` 可选：新框的属性 |
+| `group`、`confidence`（`high`/`medium`）、`note` | 可选：同一处修改的几条建议（例如拆框的改框与加框）共用的分组、把握与一句理由，在查看器中显示 |
+
+- 建议指向的形状按下标找到，类别必须与来源当前的标注相同：不同说明建议之后标注被改过，这条跳过并报告。找不到图片或下标的也跳过。新类别、框不在图像内这类写错的建议直接报错。
+- 同一个形状上的改类与改框合为一项（写回时一个标注框只属于一项）；删除又修改、两种不同改法这样自相矛盾的，以及不改变任何东西的建议跳过。
+- 项的类型为 `suggest-class`、`suggest-box`、`suggest-add`、`suggest-delete`，划分显示为 `-`（不盲审），分数按把握取 1.0（`high`）或 0.5。同一张图片、同一组的项排在一起。查看器侧栏显示理由、把握、复核者与分组。改类、改框、加框用 `A` 采用；删框用 `D` 删除；不同意就直接 `Enter` 保留标注。加框采用后在修改中补上属性，二级模型才能收入它。
+- 写回与其他复核集相同（§16.2）：按图片核对来源标注自建立以来没有变化，变了的图片报告冲突、不写。
+

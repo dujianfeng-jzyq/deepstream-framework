@@ -136,6 +136,63 @@ def rewrite_attribute(path: Path, attribute: str, mapping: dict[str, str | None]
     return count
 
 
+# 规范格式（normalize）：4.0.6 保存的顶层与形状字段，按它的顺序；score 是预标注模型给的置信度，保留。
+TOP_FIELDS = {"version": VERSION, "flags": {}, "checked": False, "shapes": [], "imagePath": "", "imageData": None,
+              "imageHeight": None, "imageWidth": None, "description": ""}
+SHAPE_FIELDS = {"label": "", "score": None, "points": [], "group_id": None, "description": "", "difficult": False,
+                "shape_type": "", "flags": {}, "attributes": {}, "kie_linking": []}
+KEPT_IF_PRESENT = {"score"}
+
+
+def normalized(document: dict) -> dict:
+    """标注改写成 4.0.6 的字段与顺序：其他版本或工具多出的字段（预标注记录、属性置信度等）去掉，缺的补默认值，
+    imageData 清空，矩形的点改为四个角点（左上、右上、右下、左下）。读到的内容（read）不变。"""
+    top = {key: document.get(key, default) for key, default in TOP_FIELDS.items()}
+    top["version"], top["imageData"] = VERSION, None
+    shapes = []
+    for raw in document.get("shapes") or []:
+        shape = {key: raw.get(key, default) for key, default in SHAPE_FIELDS.items()
+                 if key not in KEPT_IF_PRESENT or key in raw}
+        if shape["shape_type"] == "rectangle" and len(shape["points"]) >= 2:
+            xs, ys = [p[0] for p in shape["points"]], [p[1] for p in shape["points"]]
+            shape["points"] = rectangle_points([min(xs), min(ys), max(xs), max(ys)])
+        shapes.append(shape)
+    top["shapes"] = shapes
+    return top
+
+
+def _content(annotation: Annotation) -> tuple:
+    """read 得到的内容，矩形按外接框比较（点的个数与顺序不影响框）。"""
+    def points(shape: Shape):
+        if shape.shape_type == "rectangle" and len(shape.points) >= 2:
+            xs, ys = [p[0] for p in shape.points], [p[1] for p in shape.points]
+            return (min(xs), min(ys), max(xs), max(ys))
+        return tuple(shape.points)
+    return (annotation.image, annotation.width, annotation.height, annotation.checked, annotation.failed,
+            annotation.flags, [(s.label, s.shape_type, points(s), s.difficult, s.attributes) for s in annotation.shapes])
+
+
+def normalize(path: Path, dry_run: bool = False) -> bool:
+    """把 path 改写成规范格式，返回是否需要改写。改写后读到的内容与之前不同（不应发生）时报错、不写。"""
+    before = read(path)
+    document = _load(path)
+    result = normalized(document)
+    if json.dumps(result, ensure_ascii=False) == json.dumps(document, ensure_ascii=False):  # 内容与键的顺序都相同
+        return False
+    if not dry_run:
+        fd, name = paths.temporary_file(path)
+        os.close(fd)
+        temporary = Path(name)
+        try:
+            paths.write_json(temporary, result)
+            if _content(read(temporary)) != _content(before):
+                raise TrainError(f"{path}: normalizing would change the annotation; left as it is")
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return True
+
+
 def new_shape(label: str, shape_type: str, points: list[list[float]]) -> dict:
     return {"label": label, "points": points, "group_id": None, "description": "", "difficult": False,
             "shape_type": shape_type, "flags": {}, "attributes": {}, "kie_linking": []}

@@ -69,6 +69,7 @@ class Viewer:
         _, decisions = review_items.load(self.target)
         return {"name": self.name, "model": self.record["model"], "run": self.record["run"],
                 "task": self.record["task"], "attribute": self.record.get("attribute"), "blind": self.blind,
+                "by": self.record.get("by"),
                 "classes": self.classes, "attributes": self.attributes,
                 "images": [{**self.record["images"][key], "key": key} for key in self.keys],
                 "items": self.record["items"], "decisions": decisions["decisions"], "applied": decisions["applied"]}

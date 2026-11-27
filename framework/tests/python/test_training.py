@@ -2890,5 +2890,134 @@ class RepositoryModelTest(unittest.TestCase):
             spec.load(ROOT, directory.name)
 
 
+class SuggestionReviewTest(TrainingTestCase):
+    """外部复核者的修改建议（§16.7）：建议文件 → 按项决定的复核集 → 查看器中的决定 → 写回来源。"""
+
+    def setUp(self):
+        super().setUp()
+        for name, color in (("a", "white"), ("b", "gray"), ("c", "black")):   # 相同的图像导入时去重
+            image(self.raw / f"{name}.jpg", color)
+            annotation(self.raw / f"{name}.json", LABELED, checked=True)
+        self.import_(self.raw)
+        self.file = self.tmp / "suggestions.jsonl"
+
+    def write(self, *lines):
+        self.file.write_text("\n".join(json.dumps(line, ensure_ascii=False) for line in lines) + "\n",
+                             encoding="utf-8")
+
+    def shapes(self, name):
+        return json.loads((self.source() / f"{name}.json").read_text(encoding="utf-8"))["shapes"]
+
+    def create(self, *extra):
+        return self.train("review", "create", "s", "--from", str(self.file), "--model", "m", "--source", "batch-01",
+                          *extra)
+
+    def test_suggestions_become_items_that_are_written_back_when_decided(self):
+        sign = "标志牌(圆牌)"
+        self.write({"file": "a.json", "shape": 0, "kind": "class", "label": sign, "to_label": "龙门架A",
+                    "confidence": "high", "note": "其实是门架"},
+                   {"file": "a.json", "shape": 0, "kind": "box", "label": sign, "box": [1340, 450, 1385, 495]},
+                   {"file": "a.json", "shape": None, "kind": "missing", "label": "防撞桶", "box": [10, 10, 60, 60],
+                    "group": "g", "attributes": {"数量": "一个"}},
+                   {"image": "b.jpg", "shape": 0, "kind": "delete", "label": sign, "note": "背面"},
+                   {"file": "c.json", "shape": 0, "kind": "class", "label": "防撞桶", "to_label": "龙门架A"},
+                   {"file": "c.json", "shape": 3, "kind": "delete", "label": sign},
+                   {"file": "nope.json", "shape": 0, "kind": "delete", "label": sign})
+        code, out, err = self.create("--by", "codex")
+        self.assertEqual(code, 0, err)
+        self.assertIn("review s: 3 suggested changes", out)
+        self.assertIn("(3 suggestions skipped)", out)
+        self.assertIn("line 5: shape 0 of batch-01/c.jpg is 标志牌(圆牌), not '防撞桶'", out)
+        self.assertIn("line 6: batch-01/c.jpg has no shape 3", out)
+        self.assertIn("line 7: no image 'nope.json'", out)
+        folder = self.root / "reviews/s"
+        record = json.loads((folder / "review.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["by"], "codex")
+        items = record["items"]
+        # 同一个形状的改类与改框合为一项；同一张图片的项相邻
+        self.assertEqual([(i["image"], i["kind"], i["split"]) for i in items],
+                         [("a.jpg", "suggest-box", "-"), ("a.jpg", "suggest-add", "-"), ("b.jpg", "suggest-delete", "-")])
+        self.assertEqual(items[0]["predicted"][0]["label"], "龙门架A")
+        self.assertEqual((items[0]["note"], items[0]["confidence"], items[0]["score"]), ("其实是门架", "high", 1.0))
+        self.assertEqual((items[1]["group"], items[1]["confidence"]), ("g", "medium"))
+        self.assertIn("s: 3 items, 0 decided", self.train("review")[1])
+        state = review_viewer.Viewer(self.repo, self.root, "s", blind=True).state()   # 建议不属于测试划分，不盲审
+        self.assertEqual((state["by"], [i["kind"] for i in state["items"]][-1]), ("codex", "suggest-delete"))
+
+        review_items.decide(folder, items[0]["id"], {"action": "accept"}, CLASSES)
+        review_items.decide(folder, items[1]["id"], {"action": "accept"}, CLASSES)
+        review_items.decide(folder, items[2]["id"], {"action": "delete"}, CLASSES)
+        code, out, err = self.train("review", "apply", "s")
+        self.assertEqual(code, 0, err)
+        self.assertIn("suggest-box label kept 0, label changed 1", out)
+        moved, added = self.shapes("a")
+        self.assertEqual((moved["label"], moved["points"]), ("龙门架A", [[1340, 450], [1385, 450], [1385, 495], [1340, 495]]))
+        self.assertEqual(moved["attributes"], {"遮挡": "否", "脏污": "否", "破损": "否", "歪斜": "否"})
+        self.assertEqual((added["label"], added["attributes"]), ("防撞桶", {"数量": "一个"}))
+        self.assertEqual(self.shapes("b"), [])
+        self.assertEqual(self.shapes("c")[0]["label"], "标志牌(圆牌)")
+        self.assertTrue(xanylabeling.read(self.source() / "a.json").checked)
+
+    def test_contradicting_or_empty_suggestions_are_skipped(self):
+        sign = "标志牌(圆牌)"
+        self.write({"file": "a.json", "shape": 0, "kind": "delete", "label": sign},
+                   {"file": "a.json", "shape": 0, "kind": "class", "label": sign, "to_label": "龙门架A"},
+                   {"file": "b.json", "shape": 0, "kind": "class", "label": sign, "to_label": sign})
+        code, out, err = self.create()
+        self.assertEqual(code, 1)
+        self.assertEqual(out.count("changes nothing or contradicts"), 3)
+        self.assertIn("no suggestion applies", err)
+        self.assertFalse((self.root / "reviews/s").exists())
+
+    def test_bad_suggestion_files_are_rejected(self):
+        self.write({"file": "a.json", "shape": 0, "kind": "rename", "label": "标志牌(圆牌)"})
+        self.assertIn("line 1: kind must be one of class, box, missing, delete", self.create()[2])
+        self.write({"file": "a.json", "kind": "missing", "label": "新类别", "box": [1, 1, 9, 9]})
+        self.assertIn("label '新类别' is not a class of m", self.create()[2])
+        self.write({"file": "a.json", "kind": "missing", "label": "防撞桶", "box": [1, 1, 1, 9]})
+        self.assertIn("is smaller than one pixel", self.create()[2])
+        self.file.write_text("{not json\n", encoding="utf-8")
+        self.assertIn("line 1: not JSON", self.create()[2])
+        self.assertIn("usage: train review create", self.train("review", "create", "s", "--from", str(self.file))[2])
+        self.assertIn("go with train review create", self.train("review", "--model", "m")[2])
+
+
+class NormalizeTest(TrainingTestCase):
+    def test_annotations_are_rewritten_in_the_406_layout_keeping_the_score(self):
+        image(self.raw / "old.jpg", "white")
+        image(self.raw / "new.jpg", "gray")
+        annotation(self.raw / "new.json", LABELED, checked=True)
+        document = json.loads(LABELED.read_text(encoding="utf-8"))
+        shape = document["shapes"][0]
+        x1, y1 = shape["points"][0]
+        x2, y2 = shape["points"][2]
+        old_shape = {"label": shape["label"], "score": 0.88, "attribute_scores": {"遮挡": 0.9},
+                     "points": [[x2, y2], [x1, y1]], "group_id": None, "description": "cut", "difficult": False,
+                     "shape_type": "rectangle", "flags": {}, "attributes": shape["attributes"]}
+        annotation(self.raw / "old.json", LABELED, checked=True, version="2.5.4", shapes=[old_shape],
+                   preannotation={"reviewed": False}, imageData="AAAA")
+        self.import_(self.raw)
+        before = xanylabeling.read(self.source() / "old.json")
+        code, out, err = self.train("normalize", "batch-01", "--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertIn("would rewrite 1 annotations of batch-01 in the X-AnyLabeling 4.0.6 layout; 1 were already", out)
+        self.assertIn("preannotation", (self.source() / "old.json").read_text(encoding="utf-8"))
+        code, out, err = self.train("normalize", "batch-01")
+        self.assertEqual(code, 0, err)
+        self.assertIn("rewrote 1 annotations", out)
+        written = json.loads((self.source() / "old.json").read_text(encoding="utf-8"))
+        self.assertEqual(list(written), ["version", "flags", "checked", "shapes", "imagePath", "imageData",
+                                         "imageHeight", "imageWidth", "description"])
+        self.assertEqual((written["version"], written["imageData"], written["checked"]), ("4.0.6", None, True))
+        [shape_written] = written["shapes"]
+        self.assertEqual(list(shape_written), ["label", "score", "points", "group_id", "description", "difficult",
+                                               "shape_type", "flags", "attributes", "kie_linking"])
+        self.assertEqual((shape_written["score"], shape_written["description"]), (0.88, "cut"))
+        self.assertEqual(shape_written["points"], [[x1, y1], [x2, y1], [x2, y2], [x1, y2]])
+        after = xanylabeling.read(self.source() / "old.json")
+        self.assertEqual((after.checked, after.shapes[0].attributes, after.image), (before.checked, before.shapes[0].attributes, before.image))
+        self.assertIn("rewrote 0 annotations", self.train("normalize", "batch-01")[1])
+
+
 if __name__ == "__main__":
     unittest.main()

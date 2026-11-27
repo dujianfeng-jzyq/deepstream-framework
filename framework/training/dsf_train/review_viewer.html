@@ -130,6 +130,10 @@ const KINDS = {
   extra: "多检：模型找到了没有标注的目标",
   missed: "漏检：模型在这里什么也没找到",
   proposal: "提议：模型给空的属性提出取值",
+  "suggest-class": "建议改类：复核者认为是另一个类别（A 采用）",
+  "suggest-box": "建议改框：复核者给出新的框或类别（A 采用）",
+  "suggest-add": "建议加框：复核者认为这里漏标（A 采用，再补属性）",
+  "suggest-delete": "建议删框：复核者认为这个框不该有（D 删除）",
 };
 const $ = (id) => document.getElementById(id);
 const canvas = $("canvas"), ctx = canvas.getContext("2d");
@@ -439,6 +443,10 @@ function panel() {
   const kind = KINDS[it.kind] || it.kind;
   const rows = [["条目", `${kind.split("：")[0]} · ${it.split} · 分数 ${it.score.toFixed(2)}`, kind],
     ["图片", it.image.replace(/\.[^.]+$/, ""), `${it.source}/${it.image}`]];
+  // 建议（§16.7）：复核者的理由、把握与分组（拆框的改框与加框同组）
+  if (it.note) rows.push(["理由", it.note, it.note]);
+  if (it.confidence) rows.push(["把握", `${it.confidence}${data.by ? ` · ${data.by}` : ""}`, it.confidence]);
+  if (it.group) rows.push(["分组", `${it.group}（${data.items.filter((i) => i.group === it.group && i.image === it.image).length} 项）`, it.group]);
   $("info").innerHTML = "";
   for (const [k, v, title] of rows) { const a = document.createElement("div"), b = document.createElement("div");
     a.textContent = k; b.textContent = v; b.title = title; $("info").append(a, b); }
@@ -449,6 +457,7 @@ function panel() {
   const list = $("candidates"); list.innerHTML = "";
   if (hide) list.textContent = it.kind === "extra" ? "（盲审：虚线框是模型看到东西的位置；A 采用这个框再选类别）" : "（决定之后显示）";
   else if (!it.predicted.length) list.textContent = it.kind === "proposal" ? `没有把握（${it.score.toFixed(2)}）：用修改填上，或者留空`
+    : it.kind === "suggest-delete" ? "建议删除这个框：D 删除，Enter 保留"
     : it.candidate != null ? `没有；${it.labeled.label} 的最高候选 ${it.candidate.toFixed(2)}` : "什么也没有";
   else it.predicted.forEach((p, i) => {
     const b = document.createElement("button"); b.className = "candidate";

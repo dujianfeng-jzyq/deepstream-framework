@@ -1,4 +1,4 @@
-"""命令行入口：init / import / regroup / accept / prelabel / prepare / run / eval / review / publish / update。由 framework/training/dsf-train.py 调用，
+"""命令行入口：init / import / regroup / accept / normalize / prelabel / prepare / run / eval / review / publish / update。由 framework/training/dsf-train.py 调用，
 通常经 scripts/train.sh 在训练镜像中运行。"""
 
 from __future__ import annotations
@@ -166,6 +166,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--reason", default="",
                    help="accept images that wait for review of a new class anyway (recorded in the review list)")
 
+    p = commands.add_parser("normalize", help="rewrite the annotations of a source in the X-AnyLabeling 4.0.6 layout "
+                            "(drops fields other tools or versions added, keeps the prelabel score)")
+    p.add_argument("source")
+    p.add_argument("--dry-run", action="store_true", help="count the annotations that would be rewritten")
+
     p = commands.add_parser("prelabel", help="write unchecked annotations for the unlabeled images of a source; a "
                             "second-stage model fills its attribute on the parent boxes")
     p.add_argument("model")
@@ -199,9 +204,15 @@ def main(argv: list[str] | None = None) -> int:
                                               "labels (default 0.25)")
     p.add_argument("--device", help="inference device, e.g. 1 or cpu (defaults to TRAIN_DEVICE, then the run's device)")
 
-    p = commands.add_parser("review", help="list reviews, open one in the viewer, or apply it back to its sources")
-    p.add_argument("action", nargs="?", choices=("apply", "serve"))
+    p = commands.add_parser("review", help="list reviews, open one in the viewer, apply it back to its sources, or "
+                            "create one from suggested changes")
+    p.add_argument("action", nargs="?", choices=("apply", "serve", "create"))
     p.add_argument("name", nargs="?")
+    p.add_argument("--from", dest="suggestions", type=Path,
+                   help="create: a JSON Lines file of suggested changes to detection labels (docs/training.md §16.7)")
+    p.add_argument("--model", help="create: the detection model whose classes the suggestions use")
+    p.add_argument("--source", help="create: the source of suggestions that do not name one")
+    p.add_argument("--by", default="", help="create: who made the suggestions, e.g. codex (recorded in the review)")
     p.add_argument("--port", type=int, default=review_viewer.PORT,
                    help=f"serve: port of the viewer on 127.0.0.1 (default {review_viewer.PORT})")
     p.add_argument("--blind", action="store_true",
@@ -285,6 +296,10 @@ def main(argv: list[str] | None = None) -> int:
             if failed:
                 print(f"  left {len(failed)} images that failed the check in X-AnyLabeling as they are: fix them and "
                       "mark them passed there")
+        elif args.command == "normalize":
+            changed, unchanged = sources.normalize(root, args.source, args.dry_run)
+            print(f"{'would rewrite' if args.dry_run else 'rewrote'} {len(changed)} annotations of {args.source} in "
+                  f"the X-AnyLabeling {xanylabeling.VERSION} layout; {unchanged} were already")
         elif args.command == "prepare":
             _prepare(repo, root, spec.load(repo, args.model))
         elif args.command == "prelabel" and spec.load(repo, args.model).get("cascade"):
@@ -386,12 +401,29 @@ def main(argv: list[str] | None = None) -> int:
                     raise TrainError("--split and --conf go with --errors")
                 _evaluate(root, model, args.run, args.dataset, args.device)
         elif args.command == "review":
+            creating = (args.suggestions, args.model, args.source, args.by)
+            if args.action != "create" and any(creating):
+                raise TrainError("--from, --model, --source and --by go with train review create")
             if args.action is None:
                 if args.name:
-                    raise TrainError("usage: train review [apply|serve <name>]")
+                    raise TrainError("usage: train review [apply|serve|create <name>]")
                 print("\n".join(review.listing(root)))
             elif not args.name:
                 raise TrainError(f"name the review to {args.action} (train review lists them)")
+            elif args.action == "create":
+                if not args.suggestions or not args.model:
+                    raise TrainError("usage: train review create <name> --from <suggestions.jsonl> --model <id> "
+                                     "[--source <source>] [--by <who>]")
+                target, count, skipped = review.suggest(root, args.name, spec.load(repo, args.model),
+                                                        args.suggestions.expanduser().resolve(), args.source, args.by)
+                for line in skipped:
+                    print(f"  skipped {line}")
+                if not count:
+                    raise TrainError("no suggestion applies to the current annotations; no review was made")
+                print(f"review {args.name}: {count} suggested changes in {target}"
+                      f"{f' ({len(skipped)} suggestions skipped)' if skipped else ''}\n"
+                      f"  open it in the viewer and take or reject each: train review serve {args.name}\n"
+                      f"  then write the decided ones back: train review apply {args.name}")
             elif args.action == "serve":
                 review_viewer.serve(repo, root, args.name, args.port, blind=args.blind)
             else:

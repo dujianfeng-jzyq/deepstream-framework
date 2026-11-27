@@ -331,3 +331,20 @@ def accept(root: Path, source: str, files: list[str], everything: bool = False,
                 review.setdefault("accepted", []).append({"at": now, "reason": reason, "images": skipped})
         paths.write_json(directory / paths.SOURCE_RECORD, record)
     return len(accepted), failed
+
+
+def normalize(root: Path, source: str, dry_run: bool = False) -> tuple[list[str], int]:
+    """把来源的全部标注改写成规范格式（xanylabeling.normalized，docs/training.md §5.2），返回 (改写的图片, 原本
+    就规范的数量)。只改字段与写法，读到的类别、框、属性与勾选状态不变；dry_run 只统计。"""
+    directory = paths.source_dir(root, source)
+    record = read_record(directory)
+    changed, unchanged = [], 0
+    for name in sorted(record["images"]):
+        path = xanylabeling.annotation_path(directory / name)
+        if not path.is_file():
+            continue
+        if xanylabeling.normalize(path, dry_run):
+            changed.append(name)
+        else:
+            unchanged += 1
+    return changed, unchanged
