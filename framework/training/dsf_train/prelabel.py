@@ -84,7 +84,7 @@ def weights(repo: Path, root: Path, spec: dict, run: str | None,
     reason = _usable(record["classes"], spec, label)
     if reason:
         raise TrainError(f"run {run} cannot prelabel: {reason}")
-    best = run_dir / runs.TRAIN / backends.get(record["backend"]["name"], record["task"]).BEST
+    best = runs.weights_path(run_dir, record)
     digest = paths.sha256(best)
     if origin and digest != release["run"]["weights_sha256"]:
         raise TrainError(f"the weights of run {run} ({best}) differ from the published model's sha256")

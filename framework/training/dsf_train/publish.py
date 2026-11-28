@@ -62,9 +62,9 @@ def publish(repo: Path, root: Path, spec: dict, run: str, dataset_id: str | None
     if output_layout not in task.LAYOUTS or output_layout not in backend.LAYOUTS.get(task.NAME, ()):
         raise TrainError(f"output_layout {output_layout} cannot be exported for task {task.NAME} by backend "
                          f"{backend.NAME} (supported: {', '.join(backend.LAYOUTS.get(task.NAME, ())) or 'none'})")
-    best = run_dir / runs.TRAIN / backend.BEST
+    best = runs.weights_path(run_dir, record)
     if not best.is_file() or paths.sha256(best) != record["weights"]["best_sha256"]:
-        raise TrainError(f"{best} is missing or differs from the best weights recorded in run {run}")
+        raise TrainError(f"{best} is missing or differs from the weights recorded in run {run}")
     directory = paths.model_dir(repo, spec["id"])
     current = _current_release(directory)
     # 预检：nvinfer 配置中的 engine 路径能否改成按发布命名，在花时间评估与导出之前报告。
@@ -467,7 +467,7 @@ def _comparable(root: Path, spec: dict, current: dict) -> str:
         return f"its run {run!r} is not in this training root"
     if record["status"] != "completed" or record["classes"] != models.contract_classes(current):
         return f"its run {run} is {record['status']} or has other classes than the release"
-    best = run_dir / runs.TRAIN / backends.get(record["backend"]["name"], record["task"]).BEST
+    best = runs.weights_path(run_dir, record)
     if not best.is_file() or paths.sha256(best) != current["run"].get("weights_sha256"):
         return f"the weights of its run {run} differ from the published sha256"
     return ""

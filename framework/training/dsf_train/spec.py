@@ -374,6 +374,12 @@ def _check_parent(repo: Path, spec: dict) -> list[str]:
     return []
 
 
+# train.checkpoint：训练后作为 run 权重的检查点。best 是验证划分上 fitness 最高的一轮；last 是最后一轮，适合
+# fitness 被样本很少的类别左右、选中的轮次偏早的模型（通常与 patience: 0 一起用，训满 epochs）。
+CHECKPOINTS = ("best", "last")
+CHECKPOINT_DEFAULT = "best"
+
+
 def _check_train(train: object, task: str, classes: object = None, multihead: bool = False) -> list[str]:
     if not isinstance(train, dict):
         return ["train must be a mapping"]
@@ -394,6 +400,8 @@ def _check_train(train: object, task: str, classes: object = None, multihead: bo
     if not isinstance(weights, str) or not weights:
         problems.append("train.weights must name the starting weights (a pretrained file name, run:<run> "
                         "or an absolute path)")
+    if train.get("checkpoint", CHECKPOINT_DEFAULT) not in CHECKPOINTS:
+        problems.append(f"train.checkpoint must be one of {', '.join(CHECKPOINTS)}, not {train['checkpoint']!r}")
     options = train.get("options", {})
     if not isinstance(options, dict):
         problems.append("train.options must be a mapping")

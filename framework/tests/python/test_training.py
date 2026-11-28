@@ -1130,6 +1130,30 @@ class RunTest(RunTestCase):
         path.write_text(path.read_text().replace(f"run:{first}", "sub/dir.pt"))
         self.assertIn("must be a pretrained file name", self.train("run", "m")[2])
 
+    def test_the_last_checkpoint_can_be_the_weights_of_a_run(self):
+        path = spec.path(self.repo, "m")
+        text = path.read_text()
+        path.write_text(text.replace("weights: yolo11s.pt", "weights: yolo11s.pt\n  checkpoint: last"))
+        self.assertEqual(self.train("run", "m")[0], 0)
+        first = self.only_run()
+        record = self.record(first)
+        last = self.root / "runs/m" / first / "train" / ultralytics.LAST
+        self.assertEqual(record["weights"]["checkpoint"], "last")
+        self.assertEqual(record["weights"]["best_sha256"], paths.sha256(last))
+        [_, (_, weights, _, split_name, _)] = self.backend.calls
+        self.assertEqual((weights, split_name), (last, "test"))   # 评估用最后一轮
+        # 以它为起点继续训练时也取最后一轮
+        path.write_text(path.read_text().replace("weights: yolo11s.pt", f"weights: run:{first}"))
+        self.assertEqual(self.train("run", "m")[0], 0)
+        second = next(p.name for p in (self.root / "runs/m").iterdir() if p.name != first)
+        self.assertEqual(self.record(second)["weights"]["start_sha256"], paths.sha256(last))
+        # 记录中没有 checkpoint 的旧 run 是 best
+        del record["weights"]["checkpoint"]
+        self.assertEqual(runs.weights_path(self.root / "runs/m" / first, record).name, "best.pt")
+        path.write_text(text.replace("weights: yolo11s.pt", "weights: yolo11s.pt\n  checkpoint: newest"))
+        with self.assertRaisesRegex(TrainError, "train.checkpoint must be one of best, last, not 'newest'"):
+            self.spec()
+
     def test_slices_by_source_evaluate_each_source_of_the_test_split(self):
         for group in groups_in("test", 2, source="batch-02"):
             image(self.tmp / "b2" / group / f"{group}.jpg", (int(group[1:]) % 256, 9, 9))

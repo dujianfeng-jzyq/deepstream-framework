@@ -3,7 +3,8 @@
 runs/<模型>/<run>/
   run.json             规格摘要、数据集、源码版本、后端版本、起点权重、生效的训练参数、状态与评估摘要
   model.yaml           训练时规格的副本
-  train/               后端的输出：检查点（best、last）、曲线与日志
+  train/               后端的输出：检查点（best、last）、曲线与日志；train.checkpoint 选定其中一个作为这次 run
+                       的权重（weights_path()）
   eval/<数据集标识>/    该数据集测试划分上的 metrics.json 与后端的图表
 训练完成后 train/ 不再改变；train eval 只在 eval/ 下增加结果。
 """
@@ -33,8 +34,16 @@ METRICS = "metrics.json"
 # 给出 device 才用它（记入 run.json 的 options）。
 DEVICE_ENV = "TRAIN_DEVICE"
 
-# train.weights 以它开头时指另一次完成的 run 的最佳权重：在已有模型上用新数据继续训练。
+# train.weights 以它开头时指另一次完成的 run 的权重：在已有模型上用新数据继续训练。
 RUN_WEIGHTS = "run:"
+
+
+def weights_path(run_dir: Path, record: dict) -> Path:
+    """这次 run 的权重：train.checkpoint 选定的检查点。评估、错误复核、预标注、发布与 run:<run> 起点都用它，
+    record["weights"]["best_sha256"] 是它的摘要（字段名沿用）。记录中没有 checkpoint 的旧 run 是 best。"""
+    backend = backends.get(record["backend"]["name"], record["task"])
+    chosen = record.get("weights", {}).get("checkpoint", specs.CHECKPOINT_DEFAULT)
+    return run_dir / TRAIN / (backend.LAST if chosen == "last" else backend.BEST)
 
 
 def start(repo: Path, root: Path, spec: dict, dataset_id: str | None, overrides: dict, command: list[str]) -> str:
@@ -73,7 +82,8 @@ def start(repo: Path, root: Path, spec: dict, dataset_id: str | None, overrides:
         "spec_sha256": hashlib.sha256(spec_text.encode("utf-8")).hexdigest(),
         "dataset": dataset_id, "source_revision": naming.source_revision(repo),
         "backend": {"name": backend.NAME, **backend.version()},
-        "weights": {"start": spec["train"]["weights"], "start_sha256": weights_sha256, "best_sha256": ""},
+        "weights": {"start": spec["train"]["weights"], "start_sha256": weights_sha256,
+                    "checkpoint": spec["train"].get("checkpoint", specs.CHECKPOINT_DEFAULT), "best_sha256": ""},
         "options": options, "overrides": overrides, "command": command, "class_weights": class_weights,
         "status": "running", "error": "", "created_at": _now(), "resumed_at": [], "finished_at": "",
         "evaluations": {},
@@ -127,7 +137,12 @@ def _train(root: Path, run_dir: Path, record: dict, backend, directory: Path, we
         raise
     if not record["weights"]["start_sha256"] and weights.is_file():
         record["weights"]["start_sha256"] = paths.sha256(weights)  # 预训练权重在训练时才下载
-    record["weights"]["best_sha256"] = paths.sha256(best)
+    chosen = weights_path(run_dir, record)
+    if not chosen.is_file():
+        record.update(status="failed", error=f"the backend finished without writing {chosen}", finished_at=_now())
+        paths.write_json(run_dir / RECORD, record)
+        raise TrainError(f"the backend finished without writing {chosen} (train.checkpoint)")
+    record["weights"]["best_sha256"] = paths.sha256(chosen)
     record.update(status="completed", finished_at=_now())
     paths.write_json(run_dir / RECORD, record)
 
@@ -164,8 +179,8 @@ def _start_weights(root: Path, spec: dict) -> tuple[Path, str]:
         run_dir, record = load(root, spec["id"], run)
         if record["status"] != "completed":
             raise TrainError(f"train.weights: run {run} is {record['status']}, not completed")
-        best = run_dir / TRAIN / backends.get(record["backend"]["name"], record["task"]).BEST
-        return best, paths.sha256(best)
+        chosen = weights_path(run_dir, record)
+        return chosen, paths.sha256(chosen)
     path = Path(value)
     if path.is_absolute():
         if not path.is_file():
@@ -211,7 +226,7 @@ def evaluate(root: Path, spec: dict, run: str, dataset_id: str | None = None, de
     task = tasks.get(record["task"])
     backend = backends.get(record["backend"]["name"], task.NAME)
     output = run_dir / EVAL / dataset_id
-    result = backend.evaluate(task.NAME, run_dir / TRAIN / backend.BEST,
+    result = backend.evaluate(task.NAME, weights_path(run_dir, record),
                               backend.data_path(task.NAME, directory / paths.VIEW / backend.NAME), "test",
                               inference_options(record["options"], device),
                               output / backend.NAME, root / paths.PRETRAINED)
@@ -251,7 +266,7 @@ def _slices(root: Path, spec: dict, task, backend, run_dir: Path, manifest: dict
         shutil.rmtree(view, ignore_errors=True)
         backend.write_view(task.NAME, {**task.manifest_fields(spec), "classes": record["classes"],
                                        "samples": samples}, root, view, view)
-        evaluated = backend.evaluate(task.NAME, run_dir / TRAIN / backend.BEST, backend.data_path(task.NAME, view),
+        evaluated = backend.evaluate(task.NAME, weights_path(run_dir, record), backend.data_path(task.NAME, view),
                                      "test", inference_options(record["options"], device), base / backend.NAME,
                                      root / paths.PRETRAINED)
         shutil.rmtree(base / paths.VIEW, ignore_errors=True)
@@ -271,7 +286,7 @@ def _thresholds(root: Path, spec: dict, task, backend, run_dir: Path, directory:
     if not hasattr(task, "thresholds"):
         return None
     found = backend.crops(directory / paths.VIEW / backend.NAME, "test")
-    predictions = backend.predict(task.NAME, run_dir / TRAIN / backend.BEST, [path for path, _ in found],
+    predictions = backend.predict(task.NAME, weights_path(run_dir, record), [path for path, _ in found],
                                   inference_options(record["options"], device), 0.0, root / paths.PRETRAINED,
                                   agnostic=False)
     if "heads" in spec:
@@ -305,7 +320,7 @@ def evaluate_as(root: Path, spec: dict, run: str, dataset_id: str, mapping: dict
     shutil.rmtree(view, ignore_errors=True)
     backend.write_view(task.NAME, {**task.manifest_fields(spec), "classes": record["classes"], "samples": samples},
                        root, view, view)
-    result = backend.evaluate(task.NAME, run_dir / TRAIN / backend.BEST, backend.data_path(task.NAME, view), "test",
+    result = backend.evaluate(task.NAME, weights_path(run_dir, record), backend.data_path(task.NAME, view), "test",
                               inference_options(record["options"], device),
                               output / backend.NAME, root / paths.PRETRAINED)
     shutil.rmtree(output / paths.VIEW, ignore_errors=True)
@@ -347,7 +362,7 @@ def errors(root: Path, spec: dict, run: str, dataset_id: str | None = None, spli
     dataset_id, directory, manifest = dataset.locate(root, spec, dataset_id)
     backend = backends.get(record["backend"]["name"], task.NAME)
     options = inference_options(record["options"], device)
-    weights = run_dir / TRAIN / backend.BEST
+    weights = weights_path(run_dir, record)
     if task.NAME == "classify" and "heads" in spec:
         found, counted = _head_errors(root, spec, backend, weights, options, directory, manifest, split_name)
         document = {"crops": counted, "attribute": None}

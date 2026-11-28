@@ -103,7 +103,7 @@ ONNX 用 Git LFS 存放（`.gitattributes` 中的 `models/*/artifacts/*.onnx`）
   runs/<id>/<run>/                    一次训练；完成后 train/ 不再改变
     run.json                          规格摘要、数据集标识、源码版本、后端与版本、起点权重、生效参数、命令、状态
     model.yaml                        训练时规格的副本
-    train/                            后端的输出：检查点（weights/best.pt、last.pt）、曲线与日志
+    train/                            后端的输出：检查点（weights/best.pt、last.pt，train.checkpoint 选定 run 用哪一个）、曲线与日志
     eval/<数据集标识>/                 该数据集测试划分上的 metrics.json 与后端的图表
     export/                           导出的 ONNX、labels.txt、签名与一致性检查结果
   reviews/<名称>/                     复核集：错误复核与预标注提议的逐项决定，apply 写回来源（§16）
@@ -220,7 +220,8 @@ data:
 - 先做 `train prepare`（§6）并打印它的报告，准备失败时不训练。数据集按内容命名，标注没变时复用同一个，所以每次训练前准备只花读取标注的时间；勾选了新图片之后也不会忘了重新准备、悄悄用旧的数据集训练。`--dataset` 指定一个已准备的数据集，不再准备（例如在旧数据集上对比参数）。
 
 - 在训练镜像中调用 `train.backend` 指定的后端，`train.options` 原样透传；没有给出 `imgsz` 时按 `input` 的尺寸训练。数据集、输出位置与续训由工具决定，写在 `options` 中（`data`、`project`、`name`、`resume` 等）是规格错误。
-- `train.weights` 是起点：预训练权重的文件名（在 `pretrained/` 中查找，没有时由后端下载），`run:<run>`（某次完成的 run 的最佳权重，在已有模型上用新数据继续训练），或绝对路径。起点的 sha256 记入 `run.json`。
+- `train.weights` 是起点：预训练权重的文件名（在 `pretrained/` 中查找，没有时由后端下载），`run:<run>`（某次完成的 run 的权重，在已有模型上用新数据继续训练），或绝对路径。起点的 sha256 记入 `run.json`。
+- `train.checkpoint` 选择训练后作为 run 权重的检查点：`best`（默认，验证划分上 fitness 最高的一轮）或 `last`（最后一轮）。评估、`eval --errors`、预标注、发布与 `run:<run>` 起点都用选定的检查点，它的 sha256 记入 `run.json` 的 `weights.best_sha256`（字段名沿用），`weights.checkpoint` 记录选择；没有这一项的旧 run 是 `best`。检测的 fitness 是全部类别的平均 mAP，样本很少的类别在轮次间波动大，会让 `best` 选中偏早、主要类别还没收敛的一轮（学习率仍高、mosaic 未关闭）；这时用 `last` 并把 `patience` 设为 0，训满 `epochs`。
 - `--option` 只覆盖这一次 run 的参数，例如试跑 `--option epochs=3`、选卡 `--option device=1`（多卡 `device=0,1`）；覆盖值单独记入 `run.json`，长期有效的参数写进 `model.yaml`。
 - 类别不均衡（分类）：`train.class_weights`（多头模型写在每个头上：`heads[].class_weights`）给交叉熵损失按类别加权，少数类的错分代价更高。取 `balanced` 时按训练划分的样本数取反比（总数 / (类别数 × 该类样本数)），或写成 `{类别: 权重}`（没写的类别为 1）。生效的权重按类别号记入 `run.json` 的 `class_weights`，训练开始时打印。加权提高少数类的 recall、通常降低它的 precision；最佳检查点按宏平均 recall 选择。检测模型不接受这一项。不做过采样：训练时的随机增强下，加权与重复样本的效果相当，而加权不改变数据集与视图。
 - 设备属于训练机而不是模型或 run：`model.yaml` 不写 `device`，在训练机上设置环境变量 `TRAIN_DEVICE`（例如 `export TRAIN_DEVICE=1`，多卡 `0,1`，由 `scripts/train.sh` 传入容器）。训练时 `--option device=…`、`model.yaml`、`TRAIN_DEVICE` 依次取第一个，生效的值记入 `run.json`；`--resume` 沿用 run 原来的设备。评估、`--errors`、预标注与发布门槛的评估按 `--device`、`TRAIN_DEVICE`、run 训练时的设备依次取第一个（多卡取第一张）：训练时用的卡之后可能被别的任务占用，不必每条命令都写 `--device`。
