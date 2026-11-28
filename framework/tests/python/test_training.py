@@ -624,6 +624,35 @@ class MergeLabelingFilesTest(unittest.TestCase):
             self.assertEqual(document[labeling.WIDGETS]["防撞桶"], {"数量": "radiobutton", "破损": "radiobutton"})
 
 
+class ReviewFolderTest(unittest.TestCase):
+    def test_copies_are_written_in_the_x_anylabeling_layout_and_sources_stay_as_they_are(self):
+        from dsf_train import review as folders
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = paths.source_dir(root, "s")
+            source.mkdir(parents=True)
+            (source / "a.jpg").write_bytes(b"jpeg")
+            # 别的工具写的标注：缺 version、flags、imageData，矩形两个点，形状缺字段
+            legacy = {"shapes": [{"label": "防撞桶", "shape_type": "rectangle", "points": [[10, 20], [30, 40]],
+                                  "flags": {}}],
+                      "imageWidth": 64, "imageHeight": 48, "imagePath": "a.jpg", "checked": False, "extra": 1}
+            (source / "a.json").write_text(json.dumps(legacy), encoding="utf-8")
+            before = (source / "a.json").read_bytes()
+
+            target = folders._write(root, "r", "m", "run", [{"source": "s", "image": "a.jpg", "boxes": [],
+                                                            "lines": ["check"]}], "header")
+
+            copy = json.loads((target / "s__a.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(copy), list(xanylabeling.TOP_FIELDS))
+            self.assertEqual((copy["imagePath"], copy["imageData"]), ("s__a.jpg", None))
+            self.assertEqual(copy["shapes"][0]["points"], [[10, 20], [30, 20], [30, 40], [10, 40]])
+            self.assertEqual(list(copy["shapes"][0]), [k for k in xanylabeling.SHAPE_FIELDS if k != "score"])
+            self.assertEqual((source / "a.json").read_bytes(), before)
+            applied = folders.apply(root, "r")                       # 没改过的副本不写回
+            self.assertEqual((applied.written, applied.unchanged), ([], 1))
+            self.assertEqual((source / "a.json").read_bytes(), before)
+
+
 class ClassDiffTest(unittest.TestCase):
     def test_differences_by_name_and_position(self):
         self.assertEqual(class_diff.diff(["a", "b"], ["a", "b"]), [])
@@ -1284,10 +1313,13 @@ class ItemReviewTest(RunTestCase):
         self.assertIn("duplicate label kept 1, label changed 0 (0% of", out)
         self.assertEqual([s["label"] for s in self.shapes(0)], ["龙门架A"])
         self.assertEqual(self.shapes(0)[0]["attributes"]["遮挡"], "否")       # 换类别时属性保留
+        self.assertEqual(list(self.shapes(0)[0])[:2], ["label", "score"])    # 采用模型的框：带上它的置信度
+        self.assertEqual(self.shapes(0)[0]["score"], 0.8)
         [kept, added] = self.shapes(1)
         self.assertEqual((added["label"], added["points"], added["attributes"], added["shape_type"]),
                          ("防撞桶", [[100.0, 100.0], [210.12, 100.0], [210.12, 200.0], [100.0, 200.0]],
                           {"破损": "否"}, "rectangle"))
+        self.assertNotIn("score", added)                                     # 人画的框没有置信度
         self.assertEqual(self.shapes(2), [])
         self.assertTrue(self.shapes(3)[0]["difficult"])
         self.assertTrue(json.loads((self.source() / f"{self.names[0]}.json").read_text())["checked"])
@@ -1307,7 +1339,8 @@ class ItemReviewTest(RunTestCase):
         self.decide(4, "extra", {"action": "accept"})
         code, out, err = self.train("review", "apply", self.name)
         self.assertEqual(code, 0, out + err)
-        self.assertEqual([(s["label"], s["points"][0]) for s in self.shapes(4)], [("防撞桶", [100.0, 100.0])])
+        self.assertEqual([(s["label"], s["points"][0], s["score"]) for s in self.shapes(4)],
+                         [("防撞桶", [100.0, 100.0], 0.7)])
 
     def test_invalid_decisions_are_refused(self):
         for index, kind, decision, message in [
@@ -1525,7 +1558,10 @@ class PrelabelTest(RunTestCase):
         written = json.loads((self.directory / "n_0.json").read_text(encoding="utf-8"))
         sample = json.loads(LABELED.read_text(encoding="utf-8"))
         self.assertEqual(list(written), list(sample))                 # 字段与键的顺序同 4.0.6 保存的文件
-        self.assertEqual(list(written["shapes"][0]), list(sample["shapes"][0]))
+        # 形状字段同 4.0.6，另有模型的置信度 score（X-AnyLabeling 中显示，normalize 保留）
+        self.assertEqual(list(written["shapes"][0]), list(xanylabeling.SHAPE_FIELDS))
+        self.assertEqual([s["score"] for s in written["shapes"]], [0.9, 0.4])
+        self.assertFalse(xanylabeling.normalize(self.directory / "n_0.json", dry_run=True))
         self.assertEqual((written["checked"], written["imagePath"]), (False, "n_0.jpg"))
         self.assertEqual((self.directory / "n_0.json").stat().st_mode & 0o777, new_file_mode())
         found = xanylabeling.read(self.directory / "n_0.json")
@@ -2984,6 +3020,7 @@ class SuggestionReviewTest(TrainingTestCase):
         self.assertEqual((moved["label"], moved["points"]), ("龙门架A", [[1340, 450], [1385, 450], [1385, 495], [1340, 495]]))
         self.assertEqual(moved["attributes"], {"遮挡": "否", "脏污": "否", "破损": "否", "歪斜": "否"})
         self.assertEqual((added["label"], added["attributes"]), ("防撞桶", {"数量": "一个"}))
+        self.assertNotIn("score", added)            # 建议的把握档位不是模型置信度，不写进标注
         self.assertEqual(self.shapes("b"), [])
         self.assertEqual(self.shapes("c")[0]["label"], "标志牌(圆牌)")
         self.assertTrue(xanylabeling.read(self.source() / "a.json").checked)

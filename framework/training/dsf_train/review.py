@@ -133,6 +133,12 @@ def _write(root: Path, name: str, model: str, run: str, entries: list[dict], hea
         document = json.loads(annotation.read_text(encoding="utf-8"))
         document = {**document, "imagePath": name_in_review}
         paths.write_json(copy, document)
+        # 副本改写成 4.0.6 的格式：其他工具写的标注（缺 imageData 等字段）X-AnyLabeling 打不开。读到的内容不变，
+        # 没改过的副本 apply 时不写回，来源保持原样；改写会改变内容（不应发生）时保留原样的副本。
+        try:
+            xanylabeling.normalize(copy)
+        except TrainError:
+            pass
         items.append({"file": name_in_review, "source": source, "image": image,
                       "source_sha256": paths.sha256(annotation), "copy_sha256": paths.sha256(copy),
                       "boxes": entry["boxes"]})

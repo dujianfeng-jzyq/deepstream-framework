@@ -102,14 +102,15 @@ def statistics(samples_: list[dict], spec: dict) -> Counter:
 
 
 def prelabel_shapes(predictions: list[dict], width: int, height: int, classes: list[str]) -> list[dict]:
-    """后端的预测 → X-AnyLabeling 矩形，类别号按预标注模型的 classes 换成名称。框裁剪到图像内，坐标保留两位小数。"""
+    """后端的预测 → X-AnyLabeling 矩形，类别号按预标注模型的 classes 换成名称。框裁剪到图像内，坐标保留两位小数，
+    置信度写进 score。"""
     shapes = []
     for item in predictions:
         x1, y1, x2, y2 = item["box"]
         box = [round(min(max(x1, 0.0), width), 2), round(min(max(y1, 0.0), height), 2),
                round(min(max(x2, 0.0), width), 2), round(min(max(y2, 0.0), height), 2)]
         shapes.append(xanylabeling.new_shape(classes[item["class"]], SHAPE,
-                                             xanylabeling.rectangle_points(box)))
+                                             xanylabeling.rectangle_points(box), item.get("score")))
     return shapes
 
 

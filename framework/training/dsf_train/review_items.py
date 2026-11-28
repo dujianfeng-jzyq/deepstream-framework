@@ -428,16 +428,22 @@ def apply(target: Path, root: Path) -> Applied:
                 removed.append(index)
             elif action == "accept":
                 candidate = item["predicted"][decision["candidate"]]
+                # 采用模型的候选框时带上模型的置信度（score）；建议的 score 只是把握的档位，不写进标注。
+                model_score = candidate.get("score") if item["kind"] not in SUGGESTIONS.values() else None
                 if "value" in candidate:            # 二级分类与提议：填上取值（多头：这一项的属性）
                     raw.setdefault("attributes", {})[item.get("attribute") or attribute] = candidate["value"]
                 elif raw is None:                   # 多检、建议加框：增加这个框（建议可以带上属性）
                     raw = xanylabeling.new_shape(candidate["label"], detect.SHAPE,
-                                                 xanylabeling.rectangle_points(candidate["box"]))
+                                                 xanylabeling.rectangle_points(candidate["box"]), model_score)
                     raw["attributes"] = dict(candidate.get("attributes") or {})
                     added.append(raw)
                 else:
                     raw["label"] = candidate["label"]
                     raw["points"] = xanylabeling.rectangle_points(candidate["box"])
+                    if model_score is not None:     # 框换成了模型的框：置信度随之更新（键的位置按 4.0.6）
+                        rest = {k: v for k, v in raw.items() if k not in ("label", "score")}
+                        raw.clear()
+                        raw.update({"label": candidate["label"], "score": round(float(model_score), 4), **rest})
             else:  # edit
                 shape = decision["shape"]
                 if raw is None:

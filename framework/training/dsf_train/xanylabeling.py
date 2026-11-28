@@ -193,9 +193,14 @@ def normalize(path: Path, dry_run: bool = False) -> bool:
     return True
 
 
-def new_shape(label: str, shape_type: str, points: list[list[float]]) -> dict:
-    return {"label": label, "points": points, "group_id": None, "description": "", "difficult": False,
-            "shape_type": shape_type, "flags": {}, "attributes": {}, "kie_linking": []}
+def new_shape(label: str, shape_type: str, points: list[list[float]], score: float | None = None) -> dict:
+    """score 是模型对这个框的置信度（预标注、采用模型的候选框时给出），X-AnyLabeling 中显示，帮助判断是否采信；
+    人画的框、外部复核者建议的框没有。"""
+    shape = {"label": label, "points": points, "group_id": None, "description": "", "difficult": False,
+             "shape_type": shape_type, "flags": {}, "attributes": {}, "kie_linking": []}
+    if score is not None:
+        shape = {"label": label, "score": round(float(score), 4), **shape}
+    return shape
 
 
 def rectangle_points(box: list[float]) -> list[list[float]]:
