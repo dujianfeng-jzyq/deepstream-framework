@@ -564,7 +564,7 @@ reviews/<名称>/
 
 ### 16.4 转交 X-AnyLabeling
 
-查看器只处理一个框；需要整张图片重新标注时（例如一片区域的框都要重画、要画多边形）用“转交”。`train review apply` 把转交的项所在的图片汇集为 X-AnyLabeling 复核目录 `reviews/<名称>-xany/`：图像的硬链接、标注的副本、列出要核对的框的 `checklist.txt`，以及来源的标注工具文件（图片都来自一个来源时）。在 X-AnyLabeling 中打开、按 D 逐张修正并保存，然后 `train review apply <名称>-xany` 写回改过的副本（`imagePath` 恢复为来源中的文件名）。标注只能复制、不能链接：X-AnyLabeling 4.0.6 保存时写临时文件再替换，链接会被换成复核目录中的新文件。写回同样核对来源标注自复制以来没有变化。
+查看器只处理一个框；需要整张图片重新标注时（例如一片区域的框都要重画、要画多边形）用“转交”。`train review apply` 把转交的项所在的图片汇集为 X-AnyLabeling 复核目录 `reviews/<名称>-xany/`：图像的硬链接、标注的副本、列出要核对的框的 `checklist.txt`，以及来源的标注工具文件（图片来自多个来源时合成一份，属性取值取并集）。在 X-AnyLabeling 中打开、按 D 逐张修正并保存，然后 `train review apply <名称>-xany` 写回改过的副本（`imagePath` 恢复为来源中的文件名）。标注只能复制、不能链接：X-AnyLabeling 4.0.6 保存时写临时文件再替换，链接会被换成复核目录中的新文件。写回同样核对来源标注自复制以来没有变化。
 
 ### 16.5 预标注提议
 

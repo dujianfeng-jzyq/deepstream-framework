@@ -594,6 +594,36 @@ class MaskTest(TrainingTestCase):
             update.add(self.repo, self.root, self.spec(), "忽略")
 
 
+class MergeLabelingFilesTest(unittest.TestCase):
+    def test_files_of_several_sources_merge_into_one_with_the_union_of_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, target = Path(tmp, "a"), Path(tmp, "b"), Path(tmp, "review")
+            for d in (a, b, target):
+                d.mkdir()
+            # a 中的防撞桶只见过 否/未知（没有模型声明），b 中由二级模型声明了全部取值；数量只在 a 中出现
+            (a / "m.classes.txt").write_text("防撞桶\n标志牌\n", encoding="utf-8")
+            (b / "m.classes.txt").write_text("防撞桶\n标志牌\n忽略\n", encoding="utf-8")
+            (a / "m.attributes.json").write_text(json.dumps({
+                "防撞桶": {"破损": ["否", "未知"], "数量": ["一个"]}, "标志牌": {},
+                labeling.WIDGETS: {"防撞桶": {"破损": "radiobutton", "数量": "radiobutton"}, "标志牌": {}}}),
+                encoding="utf-8")
+            (b / "m.attributes.json").write_text(json.dumps({
+                "防撞桶": {"破损": ["否", "是", "未知"]},
+                "标志牌": {"主色": ["白", "黄", "绿", "蓝", "红", "褐", "未知"]}, "忽略": {},
+                labeling.WIDGETS: {"防撞桶": {"破损": "radiobutton"}, "标志牌": {"主色": "combobox"}, "忽略": {}}}),
+                encoding="utf-8")
+
+            written = labeling.merge([a, b], target)
+
+            self.assertEqual([p.name for p in written], ["m.attributes.json", "m.classes.txt"])
+            self.assertEqual((target / "m.classes.txt").read_text(encoding="utf-8"), "防撞桶\n标志牌\n忽略\n")
+            document = json.loads((target / "m.attributes.json").read_text(encoding="utf-8"))
+            self.assertEqual(document["防撞桶"], {"数量": ["一个"], "破损": ["否", "是", "未知"]})
+            self.assertEqual(list(document)[:3], ["防撞桶", "标志牌", "忽略"])
+            self.assertEqual(document[labeling.WIDGETS]["标志牌"], {"主色": "combobox"})
+            self.assertEqual(document[labeling.WIDGETS]["防撞桶"], {"数量": "radiobutton", "破损": "radiobutton"})
+
+
 class ClassDiffTest(unittest.TestCase):
     def test_differences_by_name_and_position(self):
         self.assertEqual(class_diff.diff(["a", "b"], ["a", "b"]), [])

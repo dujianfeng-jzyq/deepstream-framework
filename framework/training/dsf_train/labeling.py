@@ -23,6 +23,7 @@ X-AnyLabeling 同一时间只载入一个属性文件，文件中没有的属性
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +58,51 @@ class Result:
 def files(directory: Path) -> list[Path]:
     """来源目录中生成的文件（复核集带上它们）。"""
     return sorted([*directory.glob(f"*{CLASSES_SUFFIX}"), *directory.glob(f"*{ATTRIBUTES_SUFFIX}")])
+
+
+def _union(lists) -> list[str]:
+    """按出现顺序合并几个有序列表：后面列表中新出现的值插在它在自己列表中的前一个值之后（例如来源 A 只见过
+    [否, 未知]、来源 B 由模型声明了 [否, 是, 未知]，合并为 [否, 是, 未知]）。"""
+    merged: list[str] = []
+    for values in lists:
+        position = 0
+        for value in values:
+            if value in merged:
+                position = merged.index(value) + 1
+            else:
+                merged.insert(position, value)
+                position += 1
+    return merged
+
+
+def merge(directories: list[Path], target: Path) -> list[Path]:
+    """把几个来源中生成的文件合并写到 target（复核目录中的图片来自多个来源时）：同名文件合成一份。类别文件按出现
+    顺序取并集；属性文件按（类别, 属性）取取值的并集，控件按合并后的取值数重新选择。来源中的文件都由 generate
+    生成，同一模型的类别顺序相同，所以合并不改变任何一个来源中的顺序。"""
+    by_name: dict[str, list[Path]] = defaultdict(list)
+    for directory in directories:
+        for path in files(directory):
+            by_name[path.name].append(path)
+    written = []
+    for name, found in sorted(by_name.items()):
+        path = target / name
+        if name.endswith(CLASSES_SUFFIX):
+            lists = [f.read_text(encoding="utf-8").splitlines() for f in found]
+            path.write_text("".join(f"{c}\n" for c in _union(lists) if c), encoding="utf-8")
+        else:
+            documents = [json.loads(f.read_text(encoding="utf-8")) for f in found]
+            labels = _union([[label for label in d if label != WIDGETS] for d in documents])
+            document, widgets = {}, {}
+            for label in labels:
+                names = sorted({a for d in documents for a in d.get(label, {})})
+                document[label] = {a: _union([d[label][a] for d in documents if a in d.get(label, {})])
+                                   for a in names}
+                widgets[label] = {a: "radiobutton" if len(v) <= MAX_RADIO else "combobox"
+                                  for a, v in document[label].items()}
+            document[WIDGETS] = widgets
+            paths.write_json(path, document)
+        written.append(path)
+    return written
 
 
 def _specs(repo: Path) -> tuple[dict[str, dict], dict[str, str]]:

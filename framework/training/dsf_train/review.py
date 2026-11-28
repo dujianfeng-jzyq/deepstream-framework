@@ -9,7 +9,7 @@ reviews/<名称>/
   <来源>__<图片>          来源图像的硬链接（工具不改图像）
   <来源>__<图片名>.json   标注的副本，imagePath 改为上面的文件名
   checklist.txt          每张图要核对的框
-  <模型>.classes.txt、<模型>.attributes.json  来源中给标注工具的文件（图片都来自一个来源时）
+  <模型>.classes.txt、<模型>.attributes.json  来源中给标注工具的文件（多个来源时合成一份，取值取并集）
   review.json            每项的来源、图片、复制时来源标注与副本的 sha256
 
 标注只能复制，不能链接：X-AnyLabeling 4.0.6 保存时写临时文件再 os.replace 到标注路径，链接会被替换成复核目录中
@@ -137,10 +137,9 @@ def _write(root: Path, name: str, model: str, run: str, entries: list[dict], hea
                       "source_sha256": paths.sha256(annotation), "copy_sha256": paths.sha256(copy),
                       "boxes": entry["boxes"]})
         checklist += [f"[ ] {name_in_review}  {line}" for line in entry["lines"]]
-    # 类别与属性文件在来源中生成；图片都来自一个来源时带上它们，在复核目录中就能直接载入。
-    if len({entry["source"] for entry in entries}) == 1:
-        for path in labeling.files(paths.source_dir(root, entries[0]["source"])):
-            shutil.copy2(path, target / path.name)
+    # 类别与属性文件在来源中生成；带上它们，在复核目录中就能直接载入。图片来自多个来源时合成一份
+    # （X-AnyLabeling 同一时间只载入一个属性文件），取值取并集。
+    labeling.merge([paths.source_dir(root, s) for s in dict.fromkeys(e["source"] for e in entries)], target)
     paths.write_json(target / RECORD, {"schema": SCHEMA, "model": model, "run": run, "created_at": _now(),
                                        "items": items})
     (target / CHECKLIST).write_text(header + "\n\n" + "\n".join(checklist) + "\n", encoding="utf-8")
