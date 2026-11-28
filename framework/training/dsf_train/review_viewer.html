@@ -352,6 +352,8 @@ function toCanvas(x, y) { const t = transform(); return [t.ox + (x - view.x) * t
 function toImage(cx, cy) { const t = transform(); return [view.x + (cx - t.ox) / t.scale, view.y + (cy - t.oy) / t.scale]; }
 
 function draw() {
+  // 先定前后帧条是否显示，再量主画布：顺序反了，主画布按旧尺寸绘制后会被浏览器拉伸
+  $("frames").classList.toggle("hidden", !framesOn);
   const rect = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
   canvas.width = Math.round(rect.width * ratio); canvas.height = Math.round(rect.height * ratio);
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
@@ -417,7 +419,6 @@ function frameImage(index, side) {
 }
 
 function drawFrames() {
-  $("frames").classList.toggle("hidden", !framesOn);
   if (!framesOn) return;
   const index = order.length ? imageIndex(item()) : -1;
   for (const side of ["previous", "next"]) {
@@ -889,7 +890,10 @@ window.addEventListener("keydown", (event) => {
   else if (key === "escape") { drawMode = false; canvas.classList.remove("drawing"); discard(); }
   else if (key === "a") event.shiftKey ? act("group") : act("accept");
   else if (key === "b") act("draw");
-  else if (key === "p") { framesOn = !framesOn; localStorage.setItem("review-viewer:frames", framesOn ? "on" : "off"); draw(); }
+  else if (key === "p") {
+    framesOn = !framesOn; localStorage.setItem("review-viewer:frames", framesOn ? "on" : "off");
+    view = null; draw();  // 画布宽高比变了：按新的宽高比重新取显示区域
+  }
   else if (key === "x" || key === "0") act("keep");   // 0：标注框，1、2…：模型的候选
   else if (/^[1-9]$/.test(key)) {
     const i = Number(key) - 1, it = item();
