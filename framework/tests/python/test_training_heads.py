@@ -137,6 +137,7 @@ class HeadsSpecTest(HeadsTestCase):
                                             {"attribute": "数量", "classes": ["一个", "两个", "三个"]}])
         self.assertEqual(spec.classes(st), ["破损=否", "破损=是", "数量=一个", "数量=两个", "数量=三个"])
         self.assertEqual(classify.labels(st), "否;是\n一个;两个;三个\n")
+        self.assertEqual([h["allow_unseen"] for h in classify.heads(st)], [[], []])
 
     def test_init_arguments_are_checked(self):
         code, _, err = self.train("init", "x", "--task", "classify", "--parent", "m", "--parent-class", PARENT,
@@ -158,7 +159,14 @@ class HeadsSpecTest(HeadsTestCase):
             ("    classes: [否, 是]", "    classes: [否]", r"heads\[0\] \(破损\) needs at least two classes"),
             ("    classes: [否, 是]", "    classes: [否, 是]\n    class_weights: {有: 2}", "no class '有'"),
             ("    classes: [否, 是]", "    classes: [否, 是]\n    colour: red", "unknown keys colour"),
+            ("    classes: [否, 是]", "    classes: [否, 是]\n    allow_unseen: 是", "allow_unseen must be a list"),
+            ("    classes: [否, 是]", "    classes: [否, 是]\n    allow_unseen: null", "allow_unseen must be a list"),
+            ("    classes: [否, 是]", "    classes: [否, 是]\n    allow_unseen: [[是]]", "allow_unseen must be a list"),
+            ("    classes: [否, 是]", "    classes: [否, 是]\n    allow_unseen: [其它]", "allow_unseen: no class '其它'"),
+            ("    classes: [否, 是]", "    classes: [否, 是]\n    allow_unseen: [是, 是]", "allow_unseen.*each value only once"),
+            ("    classes: [否, 是]", "    classes: [否, 是]\n    allow_unseen: [未知]", "'未知' is in ignore_classes"),
             ("  from_parent:\n", "  ignore_classes: [未知]\n  from_parent:\n", "data.ignore_classes is per head"),
+            ("  from_parent:\n", "  allow_unseen: [是]\n  from_parent:\n", "data.allow_unseen is per head"),
             ("    min_size: 16", "    min_size: 16\n    attribute: 破损", "data.from_parent.attribute is for "
                                                                        "one-attribute models"),
             ("  options:\n", "  class_weights: balanced\n  options:\n", "train.class_weights is per head"),
@@ -174,7 +182,7 @@ class HeadsSpecTest(HeadsTestCase):
                 self.edit(old, new)
                 with self.assertRaisesRegex(TrainError, message):
                     self.st()
-                path.write_text(original, encoding="utf-8")
+            path.write_text(original, encoding="utf-8")
         self.edit("min: {}", "min: {破损.recall: 0.5, precision: 0.2}")   # 某个头，或不带前缀的每个头
         self.assertEqual(self.st()["evaluate"]["gate"]["min"], {"破损.recall": 0.5, "precision": 0.2})
 
@@ -261,8 +269,33 @@ class HeadsDatasetTest(HeadsTestCase):
         self.labeled_groups()
         for group in groups_in("train", 2):
             boxes(self.source() / f"{group}.json", [(PARENT, [10, 10, 110, 90], {"破损": "否", "数量": "一个"})])
-        with self.assertRaisesRegex(TrainError, "the train split has no samples of 破损=是, 数量=两个, 数量=三个"):
+        with self.assertRaisesRegex(TrainError, "the train split has no samples of 破损=是, 数量=两个, 数量=三个.*allow_unseen"):
             dataset.prepare(self.repo, self.root, self.st())
+
+        self.edit("    classes: [一个, 两个, 三个]", "    classes: [一个, 两个, 三个]\n    allow_unseen: [两个, 三个]")
+        code, _, err = self.train("prepare", "st")
+        self.assertNotEqual(code, 0)
+        self.assertIn("no samples of 破损=是:", err)
+        self.edit("    classes: [否, 是]", "    classes: [否, 是]\n    allow_unseen: [是]")
+        code, out, err = self.train("prepare", "st")
+        self.assertEqual(code, 0, err)
+        for name in ("破损=是", "数量=两个", "数量=三个"):
+            self.assertIn(f"  {name}: no train samples (allow_unseen); the model will not learn it", out.splitlines())
+            self.assertRegex(out, rf"{name}\s+0\s+1\s+1")
+        result = dataset.prepare(self.repo, self.root, self.st())
+        self.assertTrue(result.reused)
+        self.assertEqual(torchvision_backend.view_record(result.directory / "view/torchvision")["heads"],
+                         models.heads(self.st()))
+        self.edit("    allow_unseen: [是]\n", "")
+        code, _, err = self.train("run", "st", "--dataset", result.dataset_id)
+        self.assertNotEqual(code, 0)
+        self.assertIn("no samples of 破损=是", err)
+
+    def test_a_test_only_view_does_not_check_train_counts(self):
+        self.labeled_groups(per_split=(("test", 1),))
+        code, out, err = self.train("prepare", "st")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("no train samples", out)
 
     def test_a_one_attribute_manifest_keeps_its_format(self):
         """单属性模型的清单格式不变（没有 heads，对象是 class）：已有数据集的标识不因多头而改变。"""
@@ -283,6 +316,29 @@ class HeadsDatasetTest(HeadsTestCase):
 class HeadsMetricsTest(unittest.TestCase):
     SPEC = {"heads": [{"attribute": "破损", "classes": ["否", "是"]},
                       {"attribute": "数量", "classes": ["一个", "两个", "三个"]}]}
+
+    def test_balanced_weights_use_only_values_with_train_samples(self):
+        spec_ = {"heads": [self.SPEC["heads"][0], {**self.SPEC["heads"][1], "class_weights": "balanced",
+                                                   "allow_unseen": ["两个"]}]}
+        samples = [{"split": "train", "objects": [{"values": [0, n]} for n in (0, 0, 0, 2)]},
+                   {"split": "test", "objects": [{"values": [1, 1]}]}]
+        self.assertEqual(runs._class_weights(spec_, classify, {"samples": samples}), [None, [4 / 6, 1.0, 2.0]])
+
+    def test_metrics_sweep_and_gate_with_absent_or_never_predicted_values(self):
+        spec_ = {**self.SPEC, "task": "classify", "evaluate": {"gate": {"min": {"数量.recall": 0.5}}}}
+        outcomes = [[], [(0, [0.8, 0.1, 0.1]), (1, [0.8, 0.1, 0.1])]]
+        result = classify.head_metrics(outcomes, spec_)
+        self.assertNotIn(4, result["classes"])   # 数量=三个没有测试样本
+        self.assertEqual(result["classes"][3], {"accuracy": None, "recall": 0.0, "precision": 0.0})
+        self.assertEqual(result["metrics"]["数量.recall"], 0.5)
+        rows = classify.head_thresholds(outcomes, spec_)["数量"]
+        self.assertNotIn("三个", rows[0]["classes"])
+        self.assertEqual(rows[0]["classes"]["两个"], {"recall": 0.0, "precision": None})
+        self.assertIsNone(rows[-1]["precision"])   # 此阈值下所有裁剪都没有预测
+        gate = publish.check_gate(None, None, spec_, {"dataset": "d", "metrics": result["metrics"]}, None, False)
+        self.assertTrue(gate["min"]["数量.recall"]["passed"])
+        self.assertEqual(classify.resolution("数量.recall", {"数量=一个": 1, "数量=两个": 1, "数量=三个": 0}),
+                         (0.5, "数量=一个"))
 
     def test_each_head_has_its_metrics_and_sweep(self):
         outcomes = [[(0, [0.9, 0.1]), (1, [0.3, 0.7]), (1, [0.6, 0.4])],
@@ -364,6 +420,8 @@ class HeadsUpdateTest(HeadsTestCase):
         return [s.attributes.get(attribute) for s in xanylabeling.read(self.source() / "a.json").shapes]
 
     def test_values_of_one_head_change_with_head(self):
+        self.edit("    classes: [否, 是]", "    classes: [否, 是]\n    allow_unseen: [是]")
+        self.edit("    classes: [一个, 两个, 三个]", "    classes: [一个, 两个, 三个]\n    allow_unseen: [两个]")
         self.assertIn("name the head whose values change with --head <attribute> (破损、数量)",
                       self.train("update", "st", "rename", "是", "坏了")[2])
         self.assertIn("has no head '颜色'", self.train("update", "st", "rename", "是", "坏了", "--head", "颜色")[2])
@@ -372,6 +430,7 @@ class HeadsUpdateTest(HeadsTestCase):
         self.assertIn("1 boxes with 破损=是 rewritten", out)
         self.assertEqual(self.values("破损"), ["坏了", "是"])           # 只改 cascade.classes 上的框
         self.assertEqual(self.st()["heads"][0]["classes"], ["否", "坏了"])
+        self.assertEqual(self.st()["heads"][0]["allow_unseen"], ["坏了"])
         code, out, err = self.train("update", "st", "add", "四个", "--head", "数量")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.st()["heads"][1]["classes"], ["一个", "两个", "三个", "四个"])
@@ -383,6 +442,7 @@ class HeadsUpdateTest(HeadsTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.values("数量"), ["一个", None])
         self.assertEqual(self.st()["heads"][1]["classes"], ["一个", "三个"])
+        self.assertEqual(self.st()["heads"][1]["allow_unseen"], [])
         self.assertIn("a classifier needs two", self.train("update", "st", "retire", "三个", "--head", "数量")[2])
         self.assertIn("--head goes with add, rename or retire on a model with heads",
                       self.train("update", "m", "rename", CLASSES[0], "x", "--head", "破损")[2])
@@ -427,9 +487,12 @@ class HeadsRunTest(HeadsTestCase):
         self.addCleanup(patcher.stop)
 
     def run_once(self):
+        directory = self.root / "runs/st"
+        before = set(directory.glob("*"))
         code, out, err = self.train("run", "st")
         self.assertEqual(code, 0, err)
-        return out, sorted(p.name for p in (self.root / "runs/st").iterdir())[-1]
+        [created] = set(directory.iterdir()) - before
+        return out, created.name
 
     def test_train_evaluate_and_publish(self):
         self.edit("    ignore_classes: [未知]\n", "    ignore_classes: [未知]\n    class_weights: {是: 3}\n")

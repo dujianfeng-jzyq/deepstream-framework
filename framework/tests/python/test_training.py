@@ -2389,11 +2389,13 @@ class SecondStageValuesTest(SecondStageTestCase):
         return [shape.attributes.get("遮挡") for shape in xanylabeling.read(self.source() / "a.json").shapes]
 
     def test_rename_rewrites_the_values(self):
+        self.edit_child("  from_parent:", "  allow_unseen: [是]\n  from_parent:")
         code, out, err = self.train("update", "occ", "rename", "是", "遮挡了")
         self.assertEqual(code, 0, err)
         self.assertIn("1 boxes with 遮挡=是 rewritten", out)
         self.assertEqual(self.values(), ["遮挡了", "否", "是"])   # 只改触发类别的框：其他类别上的同名属性不相干
         self.assertEqual(self.child()["classes"], ["否", "遮挡了"])
+        self.assertEqual(self.child()["data"]["allow_unseen"], ["遮挡了"])
         self.assertTrue(xanylabeling.read(self.source() / "a.json").checked)
         document = json.loads((self.source() / "m.attributes.json").read_text(encoding="utf-8"))
         self.assertEqual(document[self.PARENT_CLASS]["遮挡"], ["否", "遮挡了", "未知"])
@@ -2489,6 +2491,29 @@ class SecondStagePrepareTest(SecondStageTestCase):
         self.labeled_groups(per_split=(("val", 1),))
         with self.assertRaisesRegex(TrainError, "the train split has no samples of 否, 是"):
             dataset.prepare(self.repo, self.root, self.child())
+
+    def test_allow_unseen_keeps_the_empty_class_directory_and_its_number(self):
+        self.labeled_groups()
+        for group in groups_in("train", 2):
+            boxes(self.source() / f"{group}.json", [(self.PARENT_CLASS, [10, 10, 110, 90], {"遮挡": "是"})])
+        self.edit_child("  from_parent:", "  allow_unseen: [其它]\n  from_parent:")
+        with self.assertRaisesRegex(TrainError, "data.allow_unseen: no class '其它'"):
+            self.child()
+        self.edit_child("allow_unseen: [其它]", "allow_unseen: [否]")
+        code, out, err = self.train("prepare", "occ")
+        self.assertEqual(code, 0, err)
+        self.assertIn("  遮挡=否: no train samples (allow_unseen); the model will not learn it", out.splitlines())
+        result = dataset.prepare(self.repo, self.root, self.child())
+        self.assertEqual(result.manifest["allow_unseen"], ["否"])
+        view = result.directory / paths.VIEW / "ultralytics"
+        self.assertEqual(list((view / "train/000").iterdir()), [])
+        self.assertEqual([n for _, n in ultralytics.crops(view, "train")], [1, 1])
+        test = [s for s in result.manifest["samples"] if s["split"] == "test"]
+        slice_view = self.tmp / "slice"
+        ultralytics.write_view("classify", {**classify.manifest_fields(self.child()), "classes": ["否", "是"],
+                                            "samples": test}, self.root, slice_view, slice_view)
+        self.assertEqual([n for _, n in ultralytics.crops(slice_view, "test")], [0, 1])
+        self.assertTrue((slice_view / "train").samefile(slice_view / "test"))
 
     def test_the_sources_must_label_the_parent_classes(self):
         self.labeled_groups()

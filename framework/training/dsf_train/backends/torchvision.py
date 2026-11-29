@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .. import media, paths
 from ..errors import TrainError
+from ..tasks import classify
 
 NAME = "torchvision"
 TASKS = ("classify",)
@@ -111,7 +112,7 @@ def data_path(task: str, view: Path) -> Path:
 
 def write_view(task: str, manifest: dict, root: Path, view: Path, location: Path) -> None:
     """每个对象裁剪并拉伸到网络输入（manifest 的 input），按划分写出 PNG 与 labels.json。训练划分中某个头缺少
-    某个取值时报错（它无法学习）；只含测试样本的视图（按来源的分片评估）不检查。"""
+    某个取值时按该头的 allow_unseen 告警或报错。只含测试样本的视图（按来源的分片评估）不检查。"""
     if "heads" not in manifest:
         raise TrainError(f"backend {NAME} trains multi-head models; the dataset has no heads")
     width, height = manifest["input"]["width"], manifest["input"]["height"]
@@ -135,11 +136,15 @@ def write_view(task: str, manifest: dict, root: Path, view: Path, location: Path
     paths.write_json(view / VIEW_RECORD, {"heads": [{"attribute": h["attribute"], "classes": h["classes"]}
                                                     for h in heads], "input": manifest["input"]})
     if labels["train"]:
-        missing = [f"{head['attribute']}={value}" for head, row in zip(heads, counts["train"])
-                   for value, count in zip(head["classes"], row) if not count]
+        missing = []
+        for head, row in zip(heads, counts["train"]):
+            attribute = head["attribute"]
+            required = classify.missing_train_values(attribute, head["classes"], row, head.get("allow_unseen", []))
+            missing.extend(classify.value_name(attribute, value) for value in required)
         if missing:
             raise TrainError(f"the train split has no samples of {', '.join(missing)}: label more boxes with these "
-                             "values, or move the value to the ignore_classes of its head")
+                             "values, or move the value to the ignore_classes of its head. To keep the value "
+                             "without train samples, list it in that head's allow_unseen")
 
 
 def view_record(view: Path) -> dict:
@@ -166,7 +171,6 @@ def train(task: str, data: Path, weights: Path, options: dict, directory: Path, 
 def evaluate(task: str, weights: Path, data: Path, split: str, options: dict, directory: Path,
              workdir: Path) -> dict:
     """在一个划分上评估：每个头的混淆矩阵写到 directory/confusion.json，返回 tasks.classify.head_metrics 的结果。"""
-    from ..tasks import classify
     found = crops(data, split)
     predictions = list(predict(task, weights, [path for path, _ in found], options, 0.0, workdir, agnostic=False))
     record = view_record(data)

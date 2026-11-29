@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -404,14 +407,28 @@ def _head(spec: dict, name: str | None) -> dict:
 
 
 def _write_values(repo: Path, spec: dict, head: dict, key: str, values: list[str]) -> None:
-    """改写头的 classes 或 ignore_classes：多头模型改 heads 中的那一项，单属性模型改 classes 或
-    data.ignore_classes。"""
+    """多头模型改 heads 中的列表。单属性模型的 classes 在顶层，ignore_classes 与 allow_unseen 在 data 中。"""
     if "heads" in spec:
         specs.write_head_list(repo, spec["id"], head["attribute"], key, values)
     elif key == "classes":
         specs.write_classes(repo, spec["id"], values)
     else:
-        specs.write_data_list(repo, spec["id"], "ignore_classes", values)
+        specs.write_data_list(repo, spec["id"], key, values)
+
+
+@contextmanager
+def _value_change(repo: Path, spec: dict, head: dict, changes: dict):
+    """先在同一文件系统的副本上改完规格，等标注改写成功后一起替换相关字段，中断时仍可按旧规格重试。"""
+    target = specs.path(repo, spec["id"])
+    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+        staging = Path(directory)
+        staged = specs.path(staging, spec["id"])
+        staged.parent.mkdir(parents=True)
+        shutil.copyfile(target, staged)
+        for key, values in changes.items():
+            _write_values(staging, spec, head, key, values)
+        yield
+        os.replace(staged, target)
 
 
 def _reads(spec: dict) -> set[str]:
@@ -455,8 +472,11 @@ def rename_value(repo: Path, root: Path, spec: dict, old: str, new: str, head: s
     if new in found["classes"] or new in ignored:
         raise TrainError(f"{spec['id']} already has {new} in the classes or ignore_classes of {attribute}")
     parents, files = _value_scope(repo, root, spec, attribute)
-    count = sum(xanylabeling.rewrite_attribute(path, attribute, {old: new}, parents) for path in files)
-    _write_values(repo, spec, found, "classes", [new if name == old else name for name in found["classes"]])
+    changes = {"classes": [new if name == old else name for name in found["classes"]]}
+    if old in found["allow_unseen"]:
+        changes["allow_unseen"] = [new if v == old else v for v in found["allow_unseen"]]
+    with _value_change(repo, spec, found, changes):
+        count = sum(xanylabeling.rewrite_attribute(path, attribute, {old: new}, parents) for path in files)
     return Result([f"renamed {old} to {new} in {spec['id']} ({attribute})",
                    f"  {count} boxes with {attribute}={old} rewritten",
                    *_value_lines(repo, spec, spec["data"]["sources"])], list(spec["data"]["sources"]))
@@ -476,18 +496,19 @@ def retire_value(repo: Path, root: Path, spec: dict, name: str, into: str | None
     if into is not None and (into == name or into not in classes):
         raise TrainError(f"--into must name another class of {attribute} in {spec['id']}")
     parents, files = _value_scope(repo, root, spec, attribute)
-    remaining = [c for c in classes if c != name]
+    changes = {"classes": [c for c in classes if c != name]}
+    if name in found["allow_unseen"]:
+        changes["allow_unseen"] = [v for v in found["allow_unseen"] if v != name]
     if into is None:
-        if name not in found["ignore_classes"]:
-            _write_values(repo, spec, found, "ignore_classes", [*found["ignore_classes"], name])
-        _write_values(repo, spec, found, "classes", remaining)
-        lines = [f"retired {name} from {spec['id']}: boxes with {attribute}={name} stay as they are and are left out "
-                 "(ignore_classes)"]
-    else:
-        count = sum(xanylabeling.rewrite_attribute(path, attribute, {name: into}, parents) for path in files)
-        _write_values(repo, spec, found, "classes", remaining)
-        lines = [f"merged {name} into {into} in {spec['id']} ({attribute})",
-                 f"  {count} boxes with {attribute}={name} rewritten"]
+        changes["ignore_classes"] = [*found["ignore_classes"], name]
+    with _value_change(repo, spec, found, changes):
+        if into is None:
+            lines = [f"retired {name} from {spec['id']}: boxes with {attribute}={name} stay as they are and are left "
+                     "out (ignore_classes)"]
+        else:
+            count = sum(xanylabeling.rewrite_attribute(path, attribute, {name: into}, parents) for path in files)
+            lines = [f"merged {name} into {into} in {spec['id']} ({attribute})",
+                     f"  {count} boxes with {attribute}={name} rewritten"]
     return Result([*lines, *_renumber_lines(classes, name), *_value_lines(repo, spec, spec["data"]["sources"])],
                   list(spec["data"]["sources"]))
 

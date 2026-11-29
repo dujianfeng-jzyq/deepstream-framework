@@ -88,6 +88,7 @@ output_layout: softmax
 
 # 数据集：样本是来源中父类别框的裁剪，类别 = 框上 attribute 的值。来源通常与父模型相同，划分沿用
 # 图片的采集组，两级模型的测试集来自同一批图片。ignore_classes 列出不收入的属性值（例如“未知”）。
+# data.allow_unseen 可列出允许缺少训练样本的类别，默认 []。这些类别仍有输出。
 # 不外扩：二级 nvinfer 裁剪的就是检测框本身，训练样本与现场一致。
 data:
   sources: []
@@ -136,7 +137,8 @@ cascade:
   classes:
 {parent_classes}
 # 每个头是父类别框上的一个属性：classes 是它的取值（顺序即取值号），ignore_classes 是只屏蔽这个头的取值
-# （例如“未知”：框仍训练其他头），class_weights（可选）是 balanced 或 {{取值: 权重}}。头的顺序即导出的输出层与
+# （例如“未知”：框仍训练其他头）。allow_unseen 可列出允许缺少训练样本的取值，默认 []，这些取值仍有输出。
+# class_weights（可选）是 balanced 或 {{取值: 权重}}。头的顺序即导出的输出层与
 # labels.txt 的行序；增删、调换头要重新训练发布。取值用 train update {model_id} add|rename|retire … --head <属性> 修改。
 heads:
 {heads}
@@ -178,11 +180,11 @@ export:
   dynamic: false
   simplify: true
 """
-HEAD_KEYS = ("attribute", "classes", "ignore_classes", "class_weights")
+HEAD_KEYS = ("attribute", "classes", "ignore_classes", "allow_unseen", "class_weights")
 FROM_PARENT_KEYS = ("attribute", "min_size")
 # evaluate.slices 支持的分片：source 按来源（图片级的子集）。按形状属性的分片是目标级的子集，尚未实现。
 SLICES = ("source",)
-# train.class_weights 取它时按训练划分的样本数取反比（总数 / (类别数 × 该类样本数)）。
+# train.class_weights 取它时按有训练样本的类别计算反比权重；零样本取值的权重为 1。
 BALANCED = "balanced"
 
 
@@ -243,7 +245,8 @@ def _check_training(spec: dict) -> list[str]:
         problems += _check_classify(spec, data)
     else:
         problems += [f"{key} is only for second-stage classify models" for key, present in
-                     (("cascade", spec.get("cascade") is not None), ("data.from_parent", "from_parent" in data))
+                     (("cascade", spec.get("cascade") is not None), ("data.from_parent", "from_parent" in data),
+                      ("data.allow_unseen", "allow_unseen" in data))
                      if present]
     sources = data.get("sources")
     if not isinstance(sources, list) or not all(isinstance(s, str) and s for s in sources):
@@ -310,9 +313,13 @@ def _check_classify(spec: dict, data: dict) -> list[str]:
     multihead = "heads" in spec
     if multihead:
         problems += _check_heads(spec)
+        if "allow_unseen" in data:
+            problems.append("data.allow_unseen is per head in a multi-head model: heads[].allow_unseen")
         if isinstance(settings, dict) and "attribute" in settings:
             problems.append("data.from_parent.attribute is for one-attribute models; a multi-head model names "
                             "its attributes in heads")
+    else:
+        problems += _check_allow_unseen(data, spec["classes"], "data.allow_unseen")
     if not isinstance(settings, dict):
         problems.append("data.from_parent must be a mapping: {min_size: <pixels>}" if multihead else
                         "data.from_parent.attribute must name the box attribute whose values are the classes")
@@ -329,6 +336,22 @@ def _check_classify(spec: dict, data: dict) -> list[str]:
             problems.append(f"data.from_parent: unknown keys {', '.join(unknown)}")
     if spec["input"]["width"] != spec["input"]["height"]:
         problems.append("input of a classify model must be square (the backend trains square inputs)")
+    return problems
+
+
+def _check_allow_unseen(settings: dict, classes: list[str], where: str) -> list[str]:
+    values = settings.get("allow_unseen", [])
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        return [f"{where} must be a list of class names"]
+    problems = []
+    if len(values) != len(set(values)):
+        problems.append(f"{where} must list each value only once")
+    ignored = settings.get("ignore_classes", [])
+    for value in values:
+        if isinstance(ignored, list) and value in ignored:
+            problems.append(f"{where}: {value!r} is in ignore_classes")
+        elif value not in classes:
+            problems.append(f"{where}: no class {value!r} in classes")
     return problems
 
 
@@ -349,6 +372,7 @@ def _check_heads(spec: dict) -> list[str]:
         if item.get("class_weights") is not None:
             problems += [f"{where}: {problem}" for problem in
                          _check_class_weights(item["class_weights"], "classify", item.get("classes"))]
+        problems += _check_allow_unseen(item, item["classes"], f"{where}: allow_unseen")
         unknown = sorted(set(item) - set(HEAD_KEYS))
         if unknown:
             problems.append(f"{where}: unknown keys {', '.join(unknown)}")
@@ -589,7 +613,7 @@ def write_cascade_classes(repo: Path, model_id: str, mapping: dict[str, str]) ->
 
 
 def write_head_list(repo: Path, model_id: str, attribute: str, key: str, names: list[str]) -> None:
-    """改写多头模型中一个头的 classes 或 ignore_classes，写成一行流式列表；其余文本不变。头按 `- attribute: <属性>`
+    """改写多头模型中一个头的取值列表，写成一行流式列表；其余文本不变。头按 `- attribute: <属性>`
     所在的块找到，键不存在时（ignore_classes）在 classes 之后插入一行。改写后重新读取，除这一项外与原来完全相同
     才写入，否则请人手改。"""
     from dsf import yamlio
@@ -642,7 +666,7 @@ def write_sources(repo: Path, model_id: str, names: list[str]) -> None:
 
 
 def write_data_list(repo: Path, model_id: str, key: str, names: list[str]) -> None:
-    """改写 model.yaml 的 data.<key>（sources 或 ignore_classes），写成一行流式列表；data 段中的其他内容与
+    """改写 model.yaml 的 data.<key> 列表，写成一行流式列表；data 段中的其他内容与
     文件的其余部分不变。改写后重新读取，除 data.<key> 外与原来完全相同才写入，否则请人手改。"""
     from dsf import yamlio
     spec_path = path(repo, model_id)

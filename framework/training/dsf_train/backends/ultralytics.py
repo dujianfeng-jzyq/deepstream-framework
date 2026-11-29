@@ -72,11 +72,17 @@ def write_view(task: str, manifest: dict, root: Path, view: Path, location: Path
 def _write_classify_view(manifest: dict, root: Path, view: Path) -> None:
     """分类格式：<划分>/<类别序号>/<来源>__<图片>__<对象序号>.png，每个对象裁剪并拉伸到网络输入尺寸
     （manifest 的 input）。每个划分都建全部类别目录（空的也建）：torchvision 按各划分自己的目录编号，
-    缺一个目录会让后面的类别号错位。训练划分中没有样本的类别无法学习，报错。"""
+    缺一个目录会让后面的类别号错位。训练划分缺少取值时按 data.allow_unseen 告警或报错。"""
+    from ..tasks import classify
     width, height = manifest["input"]["width"], manifest["input"]["height"]
     classes = manifest["classes"]
     counts = {split: [0] * len(classes) for split in ("train", "val", "test")}
+    # 分片与旧发布重评只传测试样本，没有完整清单的 split 参数。Ultralytics 校验评估目录时也从 train 读类别号，
+    # 且要求其中有图；这个临时视图让 train 指向 test，与检测评估视图的 data.yaml 同理。
+    test_only = "split" not in manifest and {s["split"] for s in manifest["samples"]} == {"test"}
     for split in counts:
+        if test_only and split == "train":
+            continue
         for index in range(len(classes)):
             (view / split / _class_dir(index)).mkdir(parents=True, exist_ok=True)
     for sample in manifest["samples"]:
@@ -86,10 +92,17 @@ def _write_classify_view(manifest: dict, root: Path, view: Path) -> None:
             target = view / sample["split"] / _class_dir(item["class"]) / f"{stem}__{number}.png"
             media.crop(image, item["box"], width, height).save(target)  # PNG：裁剪不再经过一次有损压缩
             counts[sample["split"]][item["class"]] += 1
-    missing = [name for name, count in zip(classes, counts["train"]) if not count]
+    if test_only:
+        (view / "train").symlink_to("test", target_is_directory=True)
+        return
+    missing = classify.missing_train_values(manifest["from_parent"]["attribute"], classes, counts["train"],
+                                            manifest.get("allow_unseen", []))
     if missing:
         raise TrainError(f"the train split has no samples of {', '.join(missing)}: label more boxes with these "
-                         "values, or move the value to data.ignore_classes")
+                         "values, or move the value to data.ignore_classes. To keep the value without train "
+                         "samples, list it in data.allow_unseen")
+    if not any(counts["train"]):
+        raise TrainError("the train split has no classification crops")
 
 
 def _class_dir(index: int) -> str:

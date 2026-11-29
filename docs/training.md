@@ -223,7 +223,7 @@ data:
 - `train.weights` 是起点：预训练权重的文件名（在 `pretrained/` 中查找，没有时由后端下载），`run:<run>`（某次完成的 run 的权重，在已有模型上用新数据继续训练），或绝对路径。起点的 sha256 记入 `run.json`。
 - `train.checkpoint` 选择训练后作为 run 权重的检查点：`best`（默认，验证划分上 fitness 最高的一轮）或 `last`（最后一轮）。评估、`eval --errors`、预标注、发布与 `run:<run>` 起点都用选定的检查点，它的 sha256 记入 `run.json` 的 `weights.best_sha256`（字段名沿用），`weights.checkpoint` 记录选择；没有这一项的旧 run 是 `best`。检测的 fitness 是全部类别的平均 mAP，样本很少的类别在轮次间波动大，会让 `best` 选中偏早、主要类别还没收敛的一轮（学习率仍高、mosaic 未关闭）；这时用 `last` 并把 `patience` 设为 0，训满 `epochs`。
 - `--option` 只覆盖这一次 run 的参数，例如试跑 `--option epochs=3`、选卡 `--option device=1`（多卡 `device=0,1`）；覆盖值单独记入 `run.json`，长期有效的参数写进 `model.yaml`。
-- 类别不均衡（分类）：`train.class_weights`（多头模型写在每个头上：`heads[].class_weights`）给交叉熵损失按类别加权，少数类的错分代价更高。取 `balanced` 时按训练划分的样本数取反比（总数 / (类别数 × 该类样本数)），或写成 `{类别: 权重}`（没写的类别为 1）。生效的权重按类别号记入 `run.json` 的 `class_weights`，训练开始时打印。加权提高少数类的 recall、通常降低它的 precision；最佳检查点按宏平均 recall 选择。检测模型不接受这一项。不做过采样：训练时的随机增强下，加权与重复样本的效果相当，而加权不改变数据集与视图。
+- 类别不均衡（分类）：`train.class_weights`（多头模型写在每个头上：`heads[].class_weights`）给交叉熵损失按类别加权，少数类的错分代价更高。取 `balanced` 时，有训练样本的类别按 `总数 / (有样本的类别数 × 该类样本数)` 加权，零样本类别权重取 1。也可写成 `{类别: 权重}`（没写的类别为 1）。生效的权重按类别号记入 `run.json` 的 `class_weights`，训练开始时打印。加权提高少数类的 recall、通常降低它的 precision；最佳检查点按宏平均 recall 选择。检测模型不接受这一项。不做过采样：训练时的随机增强下，加权与重复样本的效果相当，而加权不改变数据集与视图。
 - 设备属于训练机而不是模型或 run：`model.yaml` 不写 `device`，在训练机上设置环境变量 `TRAIN_DEVICE`（例如 `export TRAIN_DEVICE=1`，多卡 `0,1`，由 `scripts/train.sh` 传入容器）。训练时 `--option device=…`、`model.yaml`、`TRAIN_DEVICE` 依次取第一个，生效的值记入 `run.json`；`--resume` 沿用 run 原来的设备。评估、`--errors`、预标注与发布门槛的评估按 `--device`、`TRAIN_DEVICE`、run 训练时的设备依次取第一个（多卡取第一张）：训练时用的卡之后可能被别的任务占用，不必每条命令都写 `--device`。
 - run 标识为 `<UTC 时间>-<短摘要>`（摘要来自规格、数据集与覆盖参数）；`run.json` 记录 `model.yaml` 的摘要与副本、数据集标识、类别、源码版本（与打包相同的 `-dirty` 规则）、后端与依赖版本、生效参数、命令与状态（`running`、`completed`、`failed`、`interrupted`）。
 - `--dataset` 指定的数据集必须按当前规格的类别准备。验证划分为空时拒绝训练。
@@ -311,7 +311,7 @@ data:
     min_size: 16                        # 短边小于它的框不收入（现场同样太小，无法可靠分类）
 ```
 
-- **数据**：二级模型复用父模型的来源，用 `train update <二级模型> source add <来源>` 加入（来源必须已为它的 `cascade.classes` 标注，即先加入父模型）；它的属性随之出现在父模型的属性文件中（§5.2）。X-AnyLabeling 的形状属性让一次标注同时得到一级框与二级标签；`prepare` 从父类别框裁剪出样本，划分沿用这些框所在图片的采集组，两级模型的测试集来自同一批图片。没有该属性的框、属性值在 `ignore_classes` 中的框、小于 `min_size` 的框不收入，在报告中按原因计数；其他属性值是错误。父模型涂灰（`data.mask.classes`）与丢弃（`data.ignore_classes`）的标签（例如“忽略”“待定”）不是父类别，裁剪不会来自它们，读取时忽略。类别依赖（§15.1）检查的是来源中有 `cascade.classes`。训练划分中没有样本的类别报错：它无法学习。
+- **数据**：二级模型复用父模型的来源，用 `train update <二级模型> source add <来源>` 加入（来源必须已为它的 `cascade.classes` 标注，即先加入父模型）；它的属性随之出现在父模型的属性文件中（§5.2）。X-AnyLabeling 的形状属性让一次标注同时得到一级框与二级标签；`prepare` 从父类别框裁剪出样本，划分沿用这些框所在图片的采集组，两级模型的测试集来自同一批图片。没有该属性的框、属性值在 `ignore_classes` 中的框、小于 `min_size` 的框不收入，在报告中按原因计数；其他属性值是错误。父模型涂灰（`data.mask.classes`）与丢弃（`data.ignore_classes`）的标签（例如“忽略”“待定”）不是父类别，裁剪不会来自它们，读取时忽略。类别依赖（§15.1）检查的是来源中有 `cascade.classes`。训练划分中缺少某个类别时默认报错。单属性模型可在 `data.allow_unseen` 中列出允许缺少的取值（默认 `[]`），用法与 §12.1 的头字段相同。
 - **裁剪与现场一致**：二级 nvinfer（`process-mode=2`）把检测框原样缩放到网络输入，不保持宽高比、不外扩。训练样本按同样的方式生成（拉伸到 `input`，写成 PNG），所以不提供外扩（`padding`）；nvinfer 配置用 `maintain-aspect-ratio=0`，`input-object-min-width/height` 与 `min_size` 一致。后端评估时的“缩放 + 中心裁剪”对正方形样本不起作用。
 - **评估**：在真实框的裁剪上评估二级模型本身。类别常常极不均衡（“遮挡=是”只占百分之几），全猜多数类也有很高的 accuracy，所以指标是 accuracy、各类 recall 的平均（`recall`）与各类 precision 的平均（`precision`），每类给出 recall 与 precision，骨架的退化门槛比较 `recall`。训练时也按验证划分上的 `recall` 选择 `best.pt` 并判断早停（Ultralytics 默认按 top-1/top-5 的平均，二分类时就是 accuracy，会保留少数类召回差的检查点、过早停止），`results.csv` 中为 `metrics/recall_mean`。端到端评估（一级检测框 → 二级分类）以后按需要增加。
 - **阈值**：nvinfer 只在最高类别的 softmax 概率严格大于 `classifier-threshold` 时给目标分类结果（`parseAttributesFromSoftmaxLayers`），否则目标没有结果，而后端的评估只看最高类别。所以评估另在测试划分的每个裁剪上做原生推理，从 1/类别数（二分类为 0.5）到 0.95 每隔 0.05 扫描阈值：每行给出得到类别的裁剪比例（labeled）、宏平均 recall 与 precision、每类 recall/precision（没有得到类别的裁剪对 recall 算未召回，不计入 precision；该类一个也没有得到时 precision 为 `-`）。扫描写入 `metrics.json` 的 `thresholds` 并打印；与 nvinfer 相同，概率严格大于阈值才得到类别，所以最低一行（1/类别数）只比不设阈值少了恰好等于它的裁剪，和总体指标几乎一致。发布把扫描记入 `release.json`，并对每个 nvinfer 配置报告其 `classifier-threshold` 那一行（不在扫描的步长上时提示查看 `release.json`）。阈值由人按这张表在 nvinfer 配置中调整：提高阈值换来少数类更高的 precision、更低的 recall 与更多没有结果的目标。早于扫描的评估结果在发布时重新评估一次。
@@ -340,6 +340,7 @@ heads:                              # 顺序即导出的输出层与 labels.txt 
   - attribute: 数量
     classes: [一个, 两个, 三个, 其它]
     ignore_classes: [未知]
+    allow_unseen: [两个, 其它]      # 训练划分可以缺少这些取值
 input: {width: 128, height: 128}
 output_layout: softmax              # 每个头一个 softmax 输出层
 data:
@@ -354,10 +355,11 @@ evaluate:
     regression: {metric: recall, max_drop: 0.01}   # 不带前缀：每个头分别检查
 ```
 
-- **写法**：有 `heads` 时不写顶层 `classes`、`data.from_parent.attribute`、`data.ignore_classes` 与 `train.class_weights`（写了是规格错误）。属性名不能含 `.` 与 `=`（它们分隔头的指标名与展开的类别名）。单属性模型的写法与行为不变；增删、调换头或改取值顺序是不兼容的变更，要重新训练发布（打包校验对照发布记录的 `heads`）。
+- **写法**：有 `heads` 时不写顶层 `classes`、`data.from_parent.attribute`、`data.ignore_classes`、`data.allow_unseen` 与 `train.class_weights`（写了是规格错误）。属性名不能含 `.` 与 `=`（它们分隔头的指标名与展开的类别名）。增删、调换头或改取值顺序是不兼容的变更，要重新训练发布（打包校验对照发布记录的 `heads`）。
 - **一个模型对应一个资产族**：nvinfer 内置的分类解析对每个目标输出**全部**输出层，所以一个模型的每个头都应适用于它的全部 `cascade.classes`。把几个族的头放进一个模型，标志牌目标也会得到“数量”的结果，只能用自定义解析插件或让每个消费者过滤；按族分开时每个族一个小 engine，每个目标只经过本族的 engine，总计算量相当。代价是族之间不共享骨干（样本很少的族只靠预训练权重与本族数据）。
-- **样本与屏蔽**：样本仍是父类别框的裁剪（拉伸到 `input`、不外扩）。每个头取框上它的属性：取值缺失或在这个头的 `ignore_classes` 中时这个头被屏蔽（取值号记为空），其他头照常训练；全部头都被屏蔽的框不收入；取值既不是这个头的取值也不在忽略值中是错误。manifest 的对象是 `{values, box, parent, difficult}`，清单另记各头的属性、取值与忽略值（类别权重不进入数据集）；单属性模型的清单格式不变，已有数据集的标识不变。
-- **展开的类别名**：多头模型的“类别”是按头展开的“属性=取值”（例如 `破损=是`）：`prepare` 的报告按它给出每个划分的计数（每个头只计有取值的裁剪），屏蔽按头与原因计数，测试划分缺少的取值给出警告，训练划分缺少的取值报错；数据集、run 与发布记录用它判断类别是否相同；服务的 `models.lock.json` 也按它锁定（§15.1）。
+- **样本与屏蔽**：样本仍是父类别框的裁剪（拉伸到 `input`、不外扩）。每个头取框上它的属性：取值缺失或在这个头的 `ignore_classes` 中时这个头被屏蔽（取值号记为空），其他头照常训练；全部头都被屏蔽的框不收入；取值既不是这个头的取值也不在忽略值中是错误。manifest 的对象是 `{values, box, parent, difficult}`，清单另记各头的属性、取值与忽略值（类别权重不进入数据集）。单属性和多头都只在 `allow_unseen` 非空时把它写入清单，沿用默认值的规格可以复用已有数据集。
+- 每个头可用 **`allow_unseen`** 列出样本极少、暂时不追求召回、以避免误报为目标的取值。列表默认 `[]`，每项必须属于该头的 `classes`，各项互异，且不能出现在 `ignore_classes` 中。标为忽略值的框跳过该头的训练；列入 `allow_unseen` 的取值保留输出，有样本时照常训练，缺少训练样本时逐值告警。实际误报仍需用混淆矩阵和回放核对。
+- **展开的类别名**：多头模型的“类别”是按头展开的“属性=取值”（例如 `破损=是`）：`prepare` 的报告按它给出每个划分的计数（每个头只计有取值的裁剪），屏蔽按头与原因计数，测试划分缺少的取值给出警告，训练划分缺少且未列入该头 `allow_unseen` 的取值报错；数据集、run 与发布记录用它判断类别是否相同；服务的 `models.lock.json` 也按它锁定（§15.1）。
 - **后端**：`torchvision`，ImageNet 预训练骨干（`resnet18/34/50`、`mobilenet_v3_large/small`、`efficientnet_b0`、`convnext_tiny`、`regnet_y_800mf`）加 dropout 与每个头一个线性层。Ultralytics 的分类是单标签（按类别分目录的数据集、一个分类头、一个 softmax），多头需要的数据集、头、损失、验证与导出都要替换，等于重写且依赖它的内部结构，所以不在它上面扩展。`train.weights` 是 `pretrained/` 中 torchvision 的权重文件名（文件名含 torch.hub 校验的哈希前缀），不在时从 torchvision 的固定地址下载并校验；也可以是 `run:<run>`（骨干与属性、取值都相同的头继承）。`train.options` 只接受后端认识的参数：`epochs`、`batch`、`patience`、`lr`、`weight_decay`、`dropout`、`workers`、`seed`、`amp`、增强 `scale`（随机裁取的最小面积）、`fliplr`、`jitter`，以及 `device`；`imgsz` 只能等于 `input`。ImageNet 的均值方差归一化在模型内，nvinfer 配置仍是 `net-scale-factor=1/255`。
 - **训练**：每个头的交叉熵只算这个头有取值的样本、按头的类别权重加权，对一批中有样本的头取平均；AdamW 与余弦学习率；按验证划分上各头宏平均 recall 的平均选择 `best.pt` 并判断早停，`results.csv` 记录每个头的 recall；`last.pt` 含优化器与进度，`--resume` 从它继续。多卡时只用第一张（模型小，不做数据并行）。
 - **评估**：每个头给出 accuracy、宏平均 recall/precision 与每个取值的 P/R，总体指标命名为 `<属性>.<指标>`；阈值扫描每个头一份（`thresholds` 为 `{属性: 扫描}`）。`train eval --errors` 每个（裁剪, 头）的错分是一项，带 `attribute`，复核写回这个属性；`train publish` 不给 run 时列出每个头的 recall。

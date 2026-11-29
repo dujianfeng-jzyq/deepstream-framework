@@ -53,14 +53,15 @@ def multihead(spec: dict) -> bool:
 
 
 def heads(spec: dict) -> list[dict]:
-    """每个头：{"attribute", "classes", "ignore_classes", "class_weights"}。单属性模型是一个头，字段来自
-    data.from_parent.attribute、classes、data.ignore_classes 与 train.class_weights。"""
+    """单属性模型也按一个头读取。忽略值和允许缺少训练样本的取值在 data 中，类别权重在 train 中。"""
     if multihead(spec):
         return [{"attribute": item["attribute"], "classes": list(item["classes"]),
-                 "ignore_classes": list(item.get("ignore_classes") or []), "class_weights": item.get("class_weights")}
+                 "ignore_classes": list(item.get("ignore_classes") or []),
+                 "allow_unseen": list(item.get("allow_unseen", [])), "class_weights": item.get("class_weights")}
                 for item in spec["heads"]]
     return [{"attribute": from_parent(spec)["attribute"], "classes": list(spec["classes"]),
              "ignore_classes": list(spec["data"].get("ignore_classes") or []),
+             "allow_unseen": list(spec["data"].get("allow_unseen", [])),
              "class_weights": (spec.get("train") or {}).get("class_weights")}]
 
 
@@ -82,12 +83,29 @@ def value_name(attribute: str, value: str) -> str:
 
 def manifest_fields(spec: dict) -> dict:
     """裁剪拉伸到的尺寸与裁剪的来源进入数据集清单：它们变了，同样的标注得到不同的样本。多头另记各头的
-    属性、取值与忽略值（类别权重只影响训练，不进入数据集）。单属性模型的字段保持原样，数据集标识不变。"""
+    属性、取值与忽略值。allow_unseen 影响视图校验，只在非空时写入，以兼容已有数据集标识。"""
     fields = {"input": spec["input"], "cascade": spec["cascade"], "from_parent": from_parent(spec)}
     if multihead(spec):
         fields["heads"] = [{"attribute": item["attribute"], "classes": item["classes"],
-                            "ignore_classes": item["ignore_classes"]} for item in heads(spec)]
+                            "ignore_classes": item["ignore_classes"],
+                            **({"allow_unseen": item["allow_unseen"]} if item["allow_unseen"] else {})}
+                           for item in heads(spec)]
+    elif spec["data"].get("allow_unseen"):
+        fields["allow_unseen"] = spec["data"]["allow_unseen"]
     return fields
+
+
+def missing_train_values(attribute: str, classes: list[str], counts: list[int], allow_unseen: list[str]) -> list[str]:
+    """按取值号检查一个头的训练计数。允许缺少的取值逐项告警，其余缺项交给后端一起报错。"""
+    missing = []
+    for name, count in zip(classes, counts):
+        if count:
+            continue
+        if name in allow_unseen:
+            print(f"  {attribute}={name}: no train samples (allow_unseen); the model will not learn it", flush=True)
+        else:
+            missing.append(name)
+    return missing
 
 
 def metric_names(spec: dict) -> dict:
@@ -96,7 +114,7 @@ def metric_names(spec: dict) -> dict:
     if not multihead(spec):
         return dict(METRICS)
     names = dict(METRICS)
-    for item in heads(spec):
+    for item in spec["heads"]:
         names.update({f"{item['attribute']}{METRIC_SEPARATOR}{name}": way for name, way in METRICS.items()})
     return names
 

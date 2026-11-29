@@ -54,6 +54,8 @@ def start(repo: Path, root: Path, spec: dict, dataset_id: str | None, overrides:
     if problems:
         raise TrainError("--option: " + "; ".join(problems))
     dataset_id, directory, manifest = dataset.locate(root, spec, dataset_id)
+    if task.NAME == "classify":
+        _check_prepared_values(spec, manifest)
     if not any(sample["split"] == "val" for sample in manifest["samples"]):
         raise TrainError(f"the val split of dataset {dataset_id} is empty; training needs validation images "
                          "(import more capture groups, or raise data.split.val)")
@@ -147,6 +149,22 @@ def _train(root: Path, run_dir: Path, record: dict, backend, directory: Path, we
     paths.write_json(run_dir / RECORD, record)
 
 
+def _check_prepared_values(spec: dict, manifest: dict) -> None:
+    """显式指定旧数据集时不重建视图。旧清单允许缺少、而当前规格要求存在的取值须按实际训练计数复查。"""
+    from .tasks import classify
+    required = []
+    for head, prepared in zip(classify.heads(spec), manifest.get("heads", [manifest])):
+        for name in prepared.get("allow_unseen", []):
+            if name not in head["allow_unseen"]:
+                required.append(classify.value_name(head["attribute"], name) if "heads" in spec else name)
+    if required:
+        counts = classify.statistics([s for s in manifest["samples"] if s["split"] == "train"], spec)
+        missing = [name for name in required if not counts[name]]
+        if missing:
+            raise TrainError(f"the train split has no samples of {', '.join(missing)}: the current model.yaml "
+                             "must allow those values in allow_unseen to train on this dataset")
+
+
 def _class_weights(spec: dict, task, manifest: dict) -> list | None:
     """train.class_weights → 按类别号排列的损失权重；没有设置时 None（不加权）。mapping 中没有的类别权重为 1。
     多头模型按头给出（heads[].class_weights，每个头一个列表或 None；都没有设置时 None）。"""
@@ -167,6 +185,7 @@ def _weights(value, classes: list[str], counts, attribute: str | None = None) ->
     keys = [name if attribute is None else f"{attribute}={name}" for name in classes]
     present = [key for key in keys if counts[key]]
     total = sum(counts[key] for key in present)
+    # 只对有训练样本的取值做反比加权。缺样本的取值没有损失目标，保留中性权重 1，避免除零。
     return [total / (len(present) * counts[key]) if counts[key] else 1.0 for key in keys]
 
 
