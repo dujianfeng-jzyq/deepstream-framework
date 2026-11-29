@@ -1,0 +1,751 @@
+{
+  "schema": 1,
+  "model": "barrel-status-v3",
+  "release": "20261129-112953-513016",
+  "published_at": "2026-11-29T11:29:53+00:00",
+  "published_from": "891a19610ff7-dirty",
+  "run": {
+    "id": "20261129-112008-7684f0",
+    "dataset": "9aa5c592721b9b24",
+    "source_revision": "891a19610ff7-dirty",
+    "backend": {
+      "name": "torchvision",
+      "torch": "2.5.1+cu124",
+      "torchvision": "0.20.1+cu124"
+    },
+    "weights_sha256": "bc8d3860630fdd6d2a5f9d4fd05a75aecabeb8d63fd3b7083542c18b25cd72f5"
+  },
+  "evaluated_on": "9aa5c592721b9b24",
+  "metrics": {
+    "破损.accuracy": 1.0,
+    "破损.recall": 1.0,
+    "破损.precision": 1.0,
+    "反光标识不完整.accuracy": 0.5555555555555556,
+    "反光标识不完整.recall": 0.5555555555555556,
+    "反光标识不完整.precision": 1.0,
+    "数量.accuracy": 1.0,
+    "数量.recall": 1.0,
+    "数量.precision": 1.0
+  },
+  "class_metrics": [
+    {
+      "name": "破损=否",
+      "instances": 9,
+      "accuracy": null,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    {
+      "name": "反光标识不完整=否",
+      "instances": 9,
+      "accuracy": null,
+      "recall": 0.5555555555555556,
+      "precision": 1.0
+    },
+    {
+      "name": "数量=一个",
+      "instances": 9,
+      "accuracy": null,
+      "recall": 1.0,
+      "precision": 1.0
+    }
+  ],
+  "thresholds": {
+    "破损": [
+      {
+        "threshold": 0.5,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.55,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.6,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.65,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.7,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.75,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.8,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.85,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.9,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.95,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      }
+    ],
+    "反光标识不完整": [
+      {
+        "threshold": 0.5,
+        "labeled": 1.0,
+        "recall": 0.5555555555555556,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 0.5555555555555556,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.55,
+        "labeled": 1.0,
+        "recall": 0.5555555555555556,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 0.5555555555555556,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.6,
+        "labeled": 1.0,
+        "recall": 0.5555555555555556,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 0.5555555555555556,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.65,
+        "labeled": 0.8888888888888888,
+        "recall": 0.4444444444444444,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 0.4444444444444444,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.7,
+        "labeled": 0.8888888888888888,
+        "recall": 0.4444444444444444,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 0.4444444444444444,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.75,
+        "labeled": 0.8888888888888888,
+        "recall": 0.4444444444444444,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 0.4444444444444444,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.8,
+        "labeled": 0.8888888888888888,
+        "recall": 0.4444444444444444,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 0.4444444444444444,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.85,
+        "labeled": 0.8888888888888888,
+        "recall": 0.4444444444444444,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 0.4444444444444444,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.9,
+        "labeled": 0.7777777777777778,
+        "recall": 0.4444444444444444,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 0.4444444444444444,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.95,
+        "labeled": 0.6666666666666666,
+        "recall": 0.4444444444444444,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 0.4444444444444444,
+            "precision": 1.0
+          }
+        }
+      }
+    ],
+    "数量": [
+      {
+        "threshold": 0.25,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.3,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.35,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.4,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.45,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.5,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.55,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.6,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.65,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.7,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.75,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.8,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.85,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.9,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.95,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "一个": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      }
+    ]
+  },
+  "gate": {
+    "dataset": "9aa5c592721b9b24",
+    "min": {},
+    "regression": {
+      "skipped": "there is no published model yet"
+    },
+    "accepted_without_comparison": true
+  },
+  "heads": [
+    {
+      "attribute": "破损",
+      "classes": [
+        "否",
+        "是"
+      ]
+    },
+    {
+      "attribute": "反光标识不完整",
+      "classes": [
+        "否",
+        "是"
+      ]
+    },
+    {
+      "attribute": "数量",
+      "classes": [
+        "一个",
+        "两个",
+        "三个",
+        "其它"
+      ]
+    }
+  ],
+  "input": {
+    "width": 128,
+    "height": 128
+  },
+  "output_layout": "softmax",
+  "training_data": {
+    "acceptance-trainval-v3": {
+      "images": 3812,
+      "negatives": 3784,
+      "instances": {
+        "破损=否": 27,
+        "破损=是": 0,
+        "反光标识不完整=否": 27,
+        "反光标识不完整=是": 0,
+        "数量=一个": 28,
+        "数量=两个": 0,
+        "数量=三个": 0,
+        "数量=其它": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "acceptance-test-v3": {
+      "images": 1280,
+      "negatives": 1272,
+      "instances": {
+        "破损=否": 8,
+        "破损=是": 0,
+        "反光标识不完整=否": 8,
+        "反光标识不完整=是": 0,
+        "数量=一个": 8,
+        "数量=两个": 0,
+        "数量=三个": 0,
+        "数量=其它": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "sign-supplement-v3": {
+      "images": 96,
+      "negatives": 67,
+      "instances": {
+        "破损=否": 26,
+        "破损=是": 1,
+        "反光标识不完整=否": 18,
+        "反光标识不完整=是": 5,
+        "数量=一个": 13,
+        "数量=两个": 1,
+        "数量=三个": 13,
+        "数量=其它": 3
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "barrel-cushion-supplement-v3": {
+      "images": 43,
+      "negatives": 28,
+      "instances": {
+        "破损=否": 19,
+        "破损=是": 0,
+        "反光标识不完整=否": 14,
+        "反光标识不完整=是": 4,
+        "数量=一个": 14,
+        "数量=两个": 1,
+        "数量=三个": 5,
+        "数量=其它": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "antiglare-supplement-v3": {
+      "images": 57,
+      "negatives": 57,
+      "instances": {
+        "破损=否": 0,
+        "破损=是": 0,
+        "反光标识不完整=否": 0,
+        "反光标识不完整=是": 0,
+        "数量=一个": 0,
+        "数量=两个": 0,
+        "数量=三个": 0,
+        "数量=其它": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "guardrail-supplement-v3": {
+      "images": 42,
+      "negatives": 42,
+      "instances": {
+        "破损=否": 0,
+        "破损=是": 0,
+        "反光标识不完整=否": 0,
+        "反光标识不完整=是": 0,
+        "数量=一个": 0,
+        "数量=两个": 0,
+        "数量=三个": 0,
+        "数量=其它": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "sign-supplement-02-v3": {
+      "images": 220,
+      "negatives": 218,
+      "instances": {
+        "破损=否": 3,
+        "破损=是": 0,
+        "反光标识不完整=否": 2,
+        "反光标识不完整=是": 1,
+        "数量=一个": 2,
+        "数量=两个": 1,
+        "数量=三个": 0,
+        "数量=其它": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "barrel-cushion-supplement-02-v3": {
+      "images": 99,
+      "negatives": 78,
+      "instances": {
+        "破损=否": 16,
+        "破损=是": 2,
+        "反光标识不完整=否": 10,
+        "反光标识不完整=是": 8,
+        "数量=一个": 10,
+        "数量=两个": 3,
+        "数量=三个": 9,
+        "数量=其它": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "antiglare-supplement-02-v3": {
+      "images": 25,
+      "negatives": 25,
+      "instances": {
+        "破损=否": 0,
+        "破损=是": 0,
+        "反光标识不完整=否": 0,
+        "反光标识不完整=是": 0,
+        "数量=一个": 0,
+        "数量=两个": 0,
+        "数量=三个": 0,
+        "数量=其它": 0
+      },
+      "skipped": {},
+      "reviews": []
+    }
+  },
+  "onnx": {
+    "opset": 17,
+    "batch": 1,
+    "dynamic": false,
+    "inputs": [
+      {
+        "name": "input",
+        "shape": [
+          1,
+          3,
+          128,
+          128
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "output_0",
+        "shape": [
+          1,
+          2
+        ]
+      },
+      {
+        "name": "output_1",
+        "shape": [
+          1,
+          2
+        ]
+      },
+      {
+        "name": "output_2",
+        "shape": [
+          1,
+          4
+        ]
+      }
+    ]
+  },
+  "consistency": {
+    "passed": true,
+    "crops": 9,
+    "max_prob_diff": 2.0265579223632812e-06,
+    "class_mismatches": 0,
+    "finite": true,
+    "limits": {
+      "max_prob_diff": 0.001
+    },
+    "heads": {
+      "破损": {
+        "passed": true,
+        "crops": 9,
+        "max_prob_diff": 8.847564458847046e-09,
+        "class_mismatches": 0,
+        "finite": true,
+        "limits": {
+          "max_prob_diff": 0.001
+        }
+      },
+      "反光标识不完整": {
+        "passed": true,
+        "crops": 9,
+        "max_prob_diff": 2.0265579223632812e-06,
+        "class_mismatches": 0,
+        "finite": true,
+        "limits": {
+          "max_prob_diff": 0.001
+        }
+      },
+      "数量": {
+        "passed": true,
+        "crops": 9,
+        "max_prob_diff": 1.1920928955078125e-07,
+        "class_mismatches": 0,
+        "finite": true,
+        "limits": {
+          "max_prob_diff": 0.001
+        }
+      }
+    },
+    "images": 9
+  },
+  "artifacts": {
+    "artifacts/model.onnx": "513016470c058608619983f046bc129c25fe468122874928ff9d9fe9753f9a40",
+    "artifacts/labels.txt": "3127f1c52ae031e859b6f672cbfc1bff404742e1bdca687e8bbc54329b7d9ee9"
+  }
+}

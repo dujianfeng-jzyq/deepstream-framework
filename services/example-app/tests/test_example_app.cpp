@@ -85,8 +85,8 @@ TEST(single_source_shares_one_encoder) {
   const std::string text = Describe(Load(Template()), &plan);
   CHECK(text.find("src0_nvmm -> mux.sink_0") != std::string::npos);
   CHECK(text.find("mux -> pgie") != std::string::npos);
-  CHECK(text.find("pgie -> sign-status") != std::string::npos);  // 二级分类紧接一级检测，在跟踪之前
-  CHECK(text.find("cushion-status -> tracker") != std::string::npos);
+  CHECK(text.find("pgie -> sign-status-v3") != std::string::npos);  // 二级分类紧接一级检测，在跟踪之前
+  CHECK(text.find("cushion-status-v3 -> tracker") != std::string::npos);
   CHECK(text.find("tracker -> meta") != std::string::npos);
   CHECK(text.find("enc -> enc_tee") != std::string::npos);
   CHECK(text.find("rtsp_out = rtspclientsink location=***") != std::string::npos);

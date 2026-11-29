@@ -1,0 +1,986 @@
+{
+  "schema": 1,
+  "model": "sign-status-v3",
+  "release": "20261129-112946-59646f",
+  "published_at": "2026-11-29T11:29:46+00:00",
+  "published_from": "891a19610ff7-dirty",
+  "run": {
+    "id": "20261129-111351-04cb91",
+    "dataset": "0368f9c4582a6b4d",
+    "source_revision": "891a19610ff7",
+    "backend": {
+      "name": "torchvision",
+      "torch": "2.5.1+cu124",
+      "torchvision": "0.20.1+cu124"
+    },
+    "weights_sha256": "862ed8d3726387658c38153eb7d69988bed15400c1425bd9cdecf4c87bbf20a7"
+  },
+  "evaluated_on": "0368f9c4582a6b4d",
+  "metrics": {
+    "遮挡.accuracy": 0.9379805228088159,
+    "遮挡.recall": 0.843334806409306,
+    "遮挡.precision": 0.867844487888322,
+    "脏污.accuracy": 1.0,
+    "脏污.recall": 1.0,
+    "脏污.precision": 1.0,
+    "破损.accuracy": 0.9989669421487604,
+    "破损.recall": 0.5,
+    "破损.precision": 0.4994834710743802,
+    "歪斜.accuracy": 0.9994855967078189,
+    "歪斜.recall": 0.5,
+    "歪斜.precision": 0.49974279835390945
+  },
+  "class_metrics": [
+    {
+      "name": "遮挡=否",
+      "instances": 1704,
+      "accuracy": null,
+      "recall": 0.9700704225352113,
+      "precision": 0.95937318630296
+    },
+    {
+      "name": "遮挡=是",
+      "instances": 247,
+      "accuracy": null,
+      "recall": 0.7165991902834008,
+      "precision": 0.7763157894736842
+    },
+    {
+      "name": "脏污=否",
+      "instances": 1835,
+      "accuracy": null,
+      "recall": 1.0,
+      "precision": 1.0
+    },
+    {
+      "name": "破损=否",
+      "instances": 1934,
+      "accuracy": null,
+      "recall": 1.0,
+      "precision": 0.9989669421487604
+    },
+    {
+      "name": "破损=是",
+      "instances": 2,
+      "accuracy": null,
+      "recall": 0.0,
+      "precision": 0.0
+    },
+    {
+      "name": "歪斜=否",
+      "instances": 1943,
+      "accuracy": null,
+      "recall": 1.0,
+      "precision": 0.9994855967078189
+    },
+    {
+      "name": "歪斜=是",
+      "instances": 1,
+      "accuracy": null,
+      "recall": 0.0,
+      "precision": 0.0
+    }
+  ],
+  "thresholds": {
+    "遮挡": [
+      {
+        "threshold": 0.5,
+        "labeled": 1.0,
+        "recall": 0.843334806409306,
+        "precision": 0.867844487888322,
+        "classes": {
+          "否": {
+            "recall": 0.9700704225352113,
+            "precision": 0.95937318630296
+          },
+          "是": {
+            "recall": 0.7165991902834008,
+            "precision": 0.7763157894736842
+          }
+        }
+      },
+      {
+        "threshold": 0.55,
+        "labeled": 0.9943618657098924,
+        "recall": 0.8392565243010017,
+        "precision": 0.8724608724608724,
+        "classes": {
+          "否": {
+            "recall": 0.965962441314554,
+            "precision": 0.9592074592074592
+          },
+          "是": {
+            "recall": 0.7125506072874493,
+            "precision": 0.7857142857142857
+          }
+        }
+      },
+      {
+        "threshold": 0.6,
+        "labeled": 0.9871860584315736,
+        "recall": 0.8308659310790519,
+        "precision": 0.8839076490466442,
+        "classes": {
+          "否": {
+            "recall": 0.9653755868544601,
+            "precision": 0.9603035610040864
+          },
+          "是": {
+            "recall": 0.6963562753036437,
+            "precision": 0.8075117370892019
+          }
+        }
+      },
+      {
+        "threshold": 0.65,
+        "labeled": 0.982060481804203,
+        "recall": 0.8239127748949839,
+        "precision": 0.890311133821609,
+        "classes": {
+          "否": {
+            "recall": 0.9636150234741784,
+            "precision": 0.960233918128655
+          },
+          "是": {
+            "recall": 0.6842105263157895,
+            "precision": 0.8203883495145631
+          }
+        }
+      },
+      {
+        "threshold": 0.7,
+        "labeled": 0.9784725781650435,
+        "recall": 0.816959618710916,
+        "precision": 0.890973104340311,
+        "classes": {
+          "否": {
+            "recall": 0.9618544600938967,
+            "precision": 0.9601640304628002
+          },
+          "是": {
+            "recall": 0.6720647773279352,
+            "precision": 0.8217821782178217
+          }
+        }
+      },
+      {
+        "threshold": 0.75,
+        "labeled": 0.9743721168631471,
+        "recall": 0.816666191480869,
+        "precision": 0.8982840170299204,
+        "classes": {
+          "否": {
+            "recall": 0.9612676056338029,
+            "precision": 0.9623971797884842
+          },
+          "是": {
+            "recall": 0.6720647773279352,
+            "precision": 0.8341708542713567
+          }
+        }
+      },
+      {
+        "threshold": 0.8,
+        "labeled": 0.9682214249103024,
+        "recall": 0.8140550455227994,
+        "precision": 0.9097724606510901,
+        "classes": {
+          "否": {
+            "recall": 0.960093896713615,
+            "precision": 0.964622641509434
+          },
+          "是": {
+            "recall": 0.6680161943319838,
+            "precision": 0.8549222797927462
+          }
+        }
+      },
+      {
+        "threshold": 0.85,
+        "labeled": 0.9620707329574577,
+        "recall": 0.8073656174564254,
+        "precision": 0.9111643215923626,
+        "classes": {
+          "否": {
+            "recall": 0.95481220657277,
+            "precision": 0.96443390634262
+          },
+          "是": {
+            "recall": 0.659919028340081,
+            "precision": 0.8578947368421053
+          }
+        }
+      },
+      {
+        "threshold": 0.9,
+        "labeled": 0.9502819067145054,
+        "recall": 0.7914053144779609,
+        "precision": 0.9119060933376499,
+        "classes": {
+          "否": {
+            "recall": 0.9471830985915493,
+            "precision": 0.9658886894075404
+          },
+          "是": {
+            "recall": 0.6356275303643725,
+            "precision": 0.8579234972677595
+          }
+        }
+      },
+      {
+        "threshold": 0.95,
+        "labeled": 0.9302921578677601,
+        "recall": 0.7690490106631693,
+        "precision": 0.9179234667157355,
+        "classes": {
+          "否": {
+            "recall": 0.9348591549295775,
+            "precision": 0.9695678636640293
+          },
+          "是": {
+            "recall": 0.6032388663967612,
+            "precision": 0.8662790697674418
+          }
+        }
+      }
+    ],
+    "脏污": [
+      {
+        "threshold": 0.5,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.55,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.6,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.65,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.7,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.75,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.8,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.85,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.9,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      },
+      {
+        "threshold": 0.95,
+        "labeled": 1.0,
+        "recall": 1.0,
+        "precision": 1.0,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 1.0
+          }
+        }
+      }
+    ],
+    "破损": [
+      {
+        "threshold": 0.5,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9989669421487604,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9989669421487604
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.55,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9989669421487604,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9989669421487604
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.6,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9989669421487604,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9989669421487604
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.65,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9989669421487604,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9989669421487604
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.7,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9989669421487604,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9989669421487604
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.75,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9989669421487604,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9989669421487604
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.8,
+        "labeled": 0.9994834710743802,
+        "recall": 0.499741468459152,
+        "precision": 0.9989664082687338,
+        "classes": {
+          "否": {
+            "recall": 0.999482936918304,
+            "precision": 0.9989664082687338
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.85,
+        "labeled": 0.9994834710743802,
+        "recall": 0.499741468459152,
+        "precision": 0.9989664082687338,
+        "classes": {
+          "否": {
+            "recall": 0.999482936918304,
+            "precision": 0.9989664082687338
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.9,
+        "labeled": 0.9989669421487604,
+        "recall": 0.49948293691830403,
+        "precision": 0.9989658738366081,
+        "classes": {
+          "否": {
+            "recall": 0.9989658738366081,
+            "precision": 0.9989658738366081
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.95,
+        "labeled": 0.9974173553719008,
+        "recall": 0.4987073422957601,
+        "precision": 0.9989642672190575,
+        "classes": {
+          "否": {
+            "recall": 0.9974146845915202,
+            "precision": 0.9989642672190575
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      }
+    ],
+    "歪斜": [
+      {
+        "threshold": 0.5,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9994855967078189,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9994855967078189
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.55,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9994855967078189,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9994855967078189
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.6,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9994855967078189,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9994855967078189
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.65,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9994855967078189,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9994855967078189
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.7,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9994855967078189,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9994855967078189
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.75,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9994855967078189,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9994855967078189
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.8,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9994855967078189,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9994855967078189
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.85,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9994855967078189,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9994855967078189
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.9,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9994855967078189,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9994855967078189
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      },
+      {
+        "threshold": 0.95,
+        "labeled": 1.0,
+        "recall": 0.5,
+        "precision": 0.9994855967078189,
+        "classes": {
+          "否": {
+            "recall": 1.0,
+            "precision": 0.9994855967078189
+          },
+          "是": {
+            "recall": 0.0,
+            "precision": null
+          }
+        }
+      }
+    ]
+  },
+  "gate": {
+    "dataset": "0368f9c4582a6b4d",
+    "min": {},
+    "regression": {
+      "skipped": "there is no published model yet"
+    },
+    "accepted_without_comparison": true
+  },
+  "heads": [
+    {
+      "attribute": "遮挡",
+      "classes": [
+        "否",
+        "是"
+      ]
+    },
+    {
+      "attribute": "脏污",
+      "classes": [
+        "否",
+        "是"
+      ]
+    },
+    {
+      "attribute": "破损",
+      "classes": [
+        "否",
+        "是"
+      ]
+    },
+    {
+      "attribute": "歪斜",
+      "classes": [
+        "否",
+        "是"
+      ]
+    }
+  ],
+  "input": {
+    "width": 128,
+    "height": 128
+  },
+  "output_layout": "softmax",
+  "training_data": {
+    "acceptance-trainval-v3": {
+      "images": 3812,
+      "negatives": 1495,
+      "instances": {
+        "遮挡=否": 3469,
+        "遮挡=是": 524,
+        "脏污=否": 3986,
+        "脏污=是": 1,
+        "破损=否": 3991,
+        "破损=是": 0,
+        "歪斜=否": 3988,
+        "歪斜=是": 4
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "acceptance-test-v3": {
+      "images": 1280,
+      "negatives": 368,
+      "instances": {
+        "遮挡=否": 1445,
+        "遮挡=是": 226,
+        "脏污=否": 1666,
+        "脏污=是": 0,
+        "破损=否": 1672,
+        "破损=是": 0,
+        "歪斜=否": 1672,
+        "歪斜=是": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "sign-supplement-v3": {
+      "images": 96,
+      "negatives": 2,
+      "instances": {
+        "遮挡=否": 220,
+        "遮挡=是": 20,
+        "脏污=否": 167,
+        "脏污=是": 0,
+        "破损=否": 222,
+        "破损=是": 2,
+        "歪斜=否": 238,
+        "歪斜=是": 1
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "barrel-cushion-supplement-v3": {
+      "images": 43,
+      "negatives": 3,
+      "instances": {
+        "遮挡=否": 105,
+        "遮挡=是": 3,
+        "脏污=否": 64,
+        "脏污=是": 0,
+        "破损=否": 100,
+        "破损=是": 1,
+        "歪斜=否": 108,
+        "歪斜=是": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "antiglare-supplement-v3": {
+      "images": 57,
+      "negatives": 41,
+      "instances": {
+        "遮挡=否": 19,
+        "遮挡=是": 3,
+        "脏污=否": 15,
+        "脏污=是": 0,
+        "破损=否": 19,
+        "破损=是": 1,
+        "歪斜=否": 20,
+        "歪斜=是": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "guardrail-supplement-v3": {
+      "images": 42,
+      "negatives": 23,
+      "instances": {
+        "遮挡=否": 25,
+        "遮挡=是": 1,
+        "脏污=否": 16,
+        "脏污=是": 0,
+        "破损=否": 29,
+        "破损=是": 0,
+        "歪斜=否": 29,
+        "歪斜=是": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "sign-supplement-02-v3": {
+      "images": 220,
+      "negatives": 5,
+      "instances": {
+        "遮挡=否": 490,
+        "遮挡=是": 47,
+        "脏污=否": 300,
+        "脏污=是": 0,
+        "破损=否": 490,
+        "破损=是": 4,
+        "歪斜=否": 522,
+        "歪斜=是": 3
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "barrel-cushion-supplement-02-v3": {
+      "images": 99,
+      "negatives": 28,
+      "instances": {
+        "遮挡=否": 147,
+        "遮挡=是": 0,
+        "脏污=否": 105,
+        "脏污=是": 0,
+        "破损=否": 140,
+        "破损=是": 1,
+        "歪斜=否": 159,
+        "歪斜=是": 0
+      },
+      "skipped": {},
+      "reviews": []
+    },
+    "antiglare-supplement-02-v3": {
+      "images": 25,
+      "negatives": 9,
+      "instances": {
+        "遮挡=否": 28,
+        "遮挡=是": 2,
+        "脏污=否": 24,
+        "脏污=是": 0,
+        "破损=否": 30,
+        "破损=是": 0,
+        "歪斜=否": 29,
+        "歪斜=是": 1
+      },
+      "skipped": {},
+      "reviews": []
+    }
+  },
+  "onnx": {
+    "opset": 17,
+    "batch": 1,
+    "dynamic": false,
+    "inputs": [
+      {
+        "name": "input",
+        "shape": [
+          1,
+          3,
+          128,
+          128
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "output_0",
+        "shape": [
+          1,
+          2
+        ]
+      },
+      {
+        "name": "output_1",
+        "shape": [
+          1,
+          2
+        ]
+      },
+      {
+        "name": "output_2",
+        "shape": [
+          1,
+          2
+        ]
+      },
+      {
+        "name": "output_3",
+        "shape": [
+          1,
+          2
+        ]
+      }
+    ]
+  },
+  "consistency": {
+    "passed": true,
+    "crops": 16,
+    "max_prob_diff": 2.384185791015625e-07,
+    "class_mismatches": 0,
+    "finite": true,
+    "limits": {
+      "max_prob_diff": 0.001
+    },
+    "heads": {
+      "遮挡": {
+        "passed": true,
+        "crops": 16,
+        "max_prob_diff": 2.384185791015625e-07,
+        "class_mismatches": 0,
+        "finite": true,
+        "limits": {
+          "max_prob_diff": 0.001
+        }
+      },
+      "脏污": {
+        "passed": true,
+        "crops": 16,
+        "max_prob_diff": 1.8189894035458565e-10,
+        "class_mismatches": 0,
+        "finite": true,
+        "limits": {
+          "max_prob_diff": 0.001
+        }
+      },
+      "破损": {
+        "passed": true,
+        "crops": 16,
+        "max_prob_diff": 2.0372681319713593e-10,
+        "class_mismatches": 0,
+        "finite": true,
+        "limits": {
+          "max_prob_diff": 0.001
+        }
+      },
+      "歪斜": {
+        "passed": true,
+        "crops": 16,
+        "max_prob_diff": 4.18367562815547e-11,
+        "class_mismatches": 0,
+        "finite": true,
+        "limits": {
+          "max_prob_diff": 0.001
+        }
+      }
+    },
+    "images": 16
+  },
+  "artifacts": {
+    "artifacts/model.onnx": "59646f64bfa05710d4f91e452e564d4064028d0954c53ea1d5116c9cc7b858bc",
+    "artifacts/labels.txt": "fd8e306d19e77259edc413e63f2f5544e664053d702113fee829cbfd7e41f9e8"
+  }
+}
