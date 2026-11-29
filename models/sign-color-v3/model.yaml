@@ -1,0 +1,67 @@
+# sign-color：标志牌颜色。多头二级分类模型规格，人工维护；训练、发布与打包都从这里读取。
+# 发布事实（产物、来源、指标）由发布工具写进 release.json，不手改。见 docs/training.md §12.1。
+schema: 1
+id: sign-color-v3
+display_name: 标志牌颜色（v3）
+task: classify
+
+# 作用于父模型检测到的这些类别的目标（nvinfer process-mode=2），每个头都适用于它们。按名称写，打包时换算成
+# 父模型的类别号，与 nvinfer 配置的 operate-on-class-ids 对照。
+cascade:
+  parent: road-assets-v3
+  classes:
+    - 标志牌(矩形)
+    - 标志牌(圆形)
+    - 标志牌(菱形)
+
+# 每个头是父类别框上的一个属性：classes 是它的取值（顺序即取值号），ignore_classes 是只屏蔽这个头的取值
+# （例如“未知”：框仍训练其他头），class_weights（可选）是 balanced 或 {取值: 权重}。头的顺序即导出的输出层与
+# labels.txt 的行序；增删、调换头要重新训练发布。取值用 train update sign-status add|rename|retire … --head <属性> 修改。
+heads:
+  # 颜色（标注规范 v3 §4.7）：只比牌面底色；副色是主色之外占底色面积 25% 以上的颜色
+  - attribute: 主色
+    classes: [白, 黄, 绿, 蓝, 红, 褐]
+    ignore_classes: [未知]
+    class_weights: balanced   # 红、褐与少见的副色样本少
+  - attribute: 副色
+    classes: [无, 白, 黄, 绿, 蓝, 红, 褐]
+    ignore_classes: [未知]
+    class_weights: balanced   # 红、褐与少见的副色样本少
+
+# 部署契约：网络输入（正方形；目标框拉伸到这个尺寸，不保持宽高比）与输出布局（每个头一个 softmax 输出层）。
+input: {width: 128, height: 128}
+output_layout: softmax
+
+# 数据集：样本是来源中父类别框的裁剪，每个头取框上它的属性。来源通常与父模型相同，划分沿用图片的采集组。
+# 不外扩：二级 nvinfer 裁剪的就是检测框本身，训练样本与现场一致。
+data:
+  sources: [acceptance-trainval-v3, acceptance-test-v3, sign-supplement-v3, barrel-cushion-supplement-v3, antiglare-supplement-v3, guardrail-supplement-v3, sign-supplement-02-v3, barrel-cushion-supplement-02-v3, antiglare-supplement-02-v3]
+  from_parent:
+    min_size: 16
+  split:
+    val: 0.15
+    test: 0.15
+    seed: 5531
+
+# 训练：torchvision 骨干加每个头一个线性层。weights 是 pretrained/ 中 torchvision 的 ImageNet 权重文件，
+# 不在时从固定地址下载并校验文件名中的哈希。
+train:
+  backend: torchvision
+  weights: resnet18-f37072fd.pth
+  options:
+    epochs: 60
+    batch: 64
+    patience: 15
+
+# 不带前缀的指标表示每个头分别检查；<属性>.<指标> 只检查这个头。recall 是各取值召回率的平均。
+evaluate:
+  gate:
+    min: {}
+    regression: {metric: recall, max_drop: 0.01}
+
+export:
+  format: onnx
+  opset: 17
+  batch: 1
+  dynamic: false
+  simplify: true

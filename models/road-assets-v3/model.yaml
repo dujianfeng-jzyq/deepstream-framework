@@ -1,0 +1,94 @@
+# road-assets：道路资产检测。模型规格，人工维护；训练、发布与打包都从这里读取。
+# 发布事实（产物、来源、指标）由发布工具写进 release.json，不手改。
+schema: 1
+id: road-assets-v3
+display_name: 道路资产检测（v3：标志牌按形状）
+task: detect
+
+# 顺序即类别号，发布后不能调换或删减：已部署的业务规则与历史数据按类别号解读。
+# 名称同时是标注中的类别名与 OSD 显示的标签（labels.txt）。
+classes:
+  - 标志牌(矩形)
+  - 标志牌(圆形)
+  - 标志牌(菱形)
+  - 龙门架A
+  - 龙门架B
+  - 龙门架C
+  - 摄像头(龙门架A)
+  - 摄像头(挂架)
+  - 摄像头(柱)
+  - 摄像头(横梁机组)
+  - 摄像头(球机)
+  - 摄像头(横梁单机)
+  - 防撞桶
+  - 防撞垫
+  - 防眩板缺失
+  - 防眩板断裂
+  - 防眩板歪斜
+  - 波形梁护栏破损
+  - 波形梁护栏坠落
+  - 金属梁护栏破损
+
+# 部署契约：网络输入尺寸与输出布局。plugins/yolo-parser 只接受 xyxy-confidence-class_id
+# （唯一输出层 [batch, 候选数, 6]）；导出时按它追加转换，发布时校验导出的 ONNX 与之一致。
+input: {width: 640, height: 640}
+output_layout: xyxy-confidence-class_id
+
+# 数据集：训练根目录 sources/ 下的这些来源（X-AnyLabeling 标注）；标注中的其他类别名报错，
+# ignore_classes 中的丢弃。划分按采集组（导入时确定：同一视频、同一目录或同一文件名前缀）的哈希决定，
+# 加入新来源时已有样本的划分不变（docs/training.md §6）。
+# mask（§6.1）：标注规范 v2 §3.1、§3.4 中不学的目标涂灰，不当背景。忽略 = 认不出类别的截断目标，
+# 待定 = 看不清是不是关注类别；短边 <32px 的框缩放到 640 输入后约 11px，太小，不学；贴着画面边缘（≤3px）的
+# 框是截断的目标，类别常常认不准，后处理也不选离边缘这么近的帧上报（road-inspection-app selection.edge_margin，
+# 左右 15px、上 30px、下 32px，必须大于这里的 edge）。
+data:
+  sources: [acceptance-trainval-v3, acceptance-test-v3, sign-supplement-v3, barrel-cushion-supplement-v3, antiglare-supplement-v3, guardrail-supplement-v3, sign-supplement-02-v3, barrel-cushion-supplement-02-v3, antiglare-supplement-02-v3]
+  ignore_classes: []
+  mask: {classes: [忽略, 待定], min_size: 32, edge: 3}
+  split:
+    val: 0.15
+    test: 0.15
+    seed: 5531
+
+# 训练：backend 选择训练后端；options 原样交给后端（这里是 Ultralytics 的 train 参数）。
+train:
+  backend: ultralytics
+  weights: yolo11s.pt
+  # 20 类平均 mAP 受样本很少的类别左右，best 常选中偏早、标志牌还没收敛的一轮（2026-11-28 对比）：
+  # 用最后一轮，训满 epochs。
+  checkpoint: last
+  options:
+    epochs: 200
+    batch: 16
+    imgsz: 640
+    patience: 0
+    workers: 8
+    optimizer: auto
+    cache: false
+    hsv_h: 0.0138
+    hsv_s: 0.664
+    hsv_v: 0.464
+    degrees: 0.2
+    translate: 0.2
+    scale: 0.8
+    shear: 0.0
+    perspective: 0.0
+    flipud: 0.0
+    fliplr: 0.5
+    mosaic: 1.0
+    mixup: 0.1
+    close_mosaic: 10
+
+# 发布门槛：在本次数据集的测试划分上评估。min 是绝对下限；regression 与 release.json 中的
+# 当前模型在同一测试划分上重新评估后比较（没有当前模型时跳过）。
+evaluate:
+  gate:
+    min: {}
+    regression: {metric: map50_95, max_drop: 0.01}
+
+export:
+  format: onnx
+  opset: 17
+  batch: 1
+  dynamic: false
+  simplify: true
