@@ -245,6 +245,25 @@ class ServiceLockTest(unittest.TestCase):
         self.assertIn("  m:\n    added bus (class 1)", out)
         models.check(self.tmp)
 
+    def test_services_forget_retired_models(self):
+        write_model(self.tmp / "models/n", classes=("bus",))
+        code, _, err = self.deploy("lock-models", "s", "m", "n")
+        self.assertEqual(code, 0, err)
+        shutil.rmtree(self.tmp / "models/m")  # m 退役，目录已删除
+        with self.assertRaisesRegex(DeployError, "model m has not been published"):
+            models.check(self.tmp)
+        code, _, err = self.deploy("lock-models", "s", "--remove", "x")
+        self.assertIn("services/s/models.lock.json has no record of x", err)
+        code, _, err = self.deploy("lock-models", "s", "n", "--remove", "n")
+        self.assertIn("n is both recorded and removed", err)
+        code, out, err = self.deploy("lock-models", "s", "--remove", "m")
+        self.assertEqual(code, 0, err)
+        self.assertIn("  m: removed", out)
+        self.assertNotIn("  n:", out)  # 只删除时不重新确认其他模型
+        lock = json.loads((self.tmp / "services/s/models.lock.json").read_text())
+        self.assertEqual(lock, {"schema": 1, "models": {"n": ["bus"]}})
+        models.check(self.tmp)
+
     def test_models_must_be_published_and_services_must_exist(self):
         write_model(self.tmp / "models/n")
         (self.tmp / "models/n/release.json").unlink()

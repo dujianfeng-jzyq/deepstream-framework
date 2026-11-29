@@ -147,18 +147,25 @@ def check_service_locks(root: Path) -> list[str]:
     return problems
 
 
-def lock_models(root: Path, service: str, models: list[str]) -> list[str]:
+def lock_models(root: Path, service: str, models: list[str], remove: list[str] = ()) -> list[str]:
     """把模型当前发布的类别记入 services/<服务>/models.lock.json，返回每个模型相对旧记录的差异。不给模型时
-    重新确认记录中已有的全部模型。"""
+    重新确认记录中已有的全部模型（remove 中的除外）。remove 是服务不再使用的模型：从记录中删去，模型已退役、
+    目录已删除时也能确认，否则留下的记录会让打包校验一直报“未发布”。"""
     directory = root / layout.SERVICES / service
     if not service or "/" in service or not (directory / layout.UNIT_COMPOSE).is_file():
         raise DeployError(f"{service!r} is not a service (no {layout.SERVICES}/{service}/{layout.UNIT_COMPOSE})")
     path = directory / SERVICE_LOCK
     recorded = read_service_lock(path)
-    targets = models or sorted(recorded)
-    if not targets:
+    unknown = [model for model in remove if model not in recorded]
+    if unknown:
+        raise DeployError(f"{path.relative_to(root)} has no record of {', '.join(unknown)}")
+    both = [model for model in models if model in remove]
+    if both:
+        raise DeployError(f"{', '.join(both)} is both recorded and removed")
+    lines, updated = [f"  {model}: removed" for model in remove], {k: v for k, v in recorded.items() if k not in remove}
+    targets = models or ([] if remove else sorted(updated))
+    if not targets and not remove:
         raise DeployError(f"{path.relative_to(root)} does not exist yet: name the models {service} uses")
-    lines, updated = [], dict(recorded)
     for model in targets:
         published = published_classes(root, model)
         if published is None:

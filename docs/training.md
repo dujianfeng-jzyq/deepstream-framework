@@ -269,7 +269,7 @@ nvinfer 配置是人工维护的运行参数，引用 `artifacts/model.onnx` 与
 ## 10. 打包与安装
 
 - `scripts/build-release.sh` 在渲染之后、检查镜像之前执行模型校验（也可单独运行 `framework/deploy/dsf-deploy.py check-models`）。已实现的检查：规格完整；规格的类别、输入、输出布局与发布记录一致；产物与 sha256 一致且没有未发布的文件；`labels.txt` 与类别一致；导出签名符合输入尺寸与已知输出布局；nvinfer 配置引用的 ONNX 与标签是已发布产物，`model-engine-file` 在 `/data/engines/<id>/` 下，`num-detected-classes` 等于类别数，固定 batch 导出时 `batch-size` 与之相等。
-- 服务的类别依赖（§15.1）：`services/<服务>/models.lock.json` 记录的各模型类别必须与模型的 `release.json` 相同，不同时打印差异（`dsf-deploy.py lock-models <服务> [<模型>…]` 看过差异后重写）；没有这个文件的服务不检查。发布包不带 `services/`，这项只在开发机打包时检查。
+- 服务的类别依赖（§15.1）：`services/<服务>/models.lock.json` 记录的各模型类别必须与模型的 `release.json` 相同，不同时打印差异（`dsf-deploy.py lock-models <服务> [<模型>…]` 看过差异后重写；服务不再使用某个模型、或模型已退役删除时用 `--remove <模型>` 删去它的记录）；没有这个文件的服务不检查。发布包不带 `services/`，这项只在开发机打包时检查。
 - 二级模型（§12）另外检查：`softmax` 输出为 `[batch, 类别数]`；`labels.txt` 为一行、以 `;` 分隔；多头模型（§12.1）输出层的个数等于头数、依次为 `[batch, 该头取值数]`，`labels.txt` 每个头一行，发布记录的 `heads` 与规格相同，nvinfer 配置不写 `num-detected-classes`；nvinfer 配置的 `network-type=1`、`process-mode=2`，`operate-on-gie-id` 与 `operate-on-class-ids` 与一级模型的配置和发布对得上。
 - 模型随发布包进入安装目录的 `models/`；`model-engine-builder` 在目标 GPU 上构建 engine，Jetson 与服务器各自构建，engine 不进包。
 

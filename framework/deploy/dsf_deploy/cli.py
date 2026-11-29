@@ -37,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
                                                 "(services/<service>/models.lock.json) after reviewing the differences")
     p.add_argument("service")
     p.add_argument("models", nargs="*", metavar="MODEL", help="defaults to the models already recorded")
+    p.add_argument("--remove", action="append", default=[], metavar="MODEL",
+                   help="forget a model the service no longer uses (repeatable)")
     p.add_argument("--root")
 
     p = commands.add_parser("pack", help="render and create a release package (the images must be built)")
@@ -84,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
             models.check(_root(args.root))
             print("models ok")
         elif args.command == "lock-models":
-            lines = models.lock_models(_root(args.root), args.service, args.models)
+            lines = models.lock_models(_root(args.root), args.service, args.models, args.remove)
             print(f"recorded the classes of the models of {args.service} in "
                   f"{layout.SERVICES}/{args.service}/{models.SERVICE_LOCK}")
             print("\n".join(lines))
