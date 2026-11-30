@@ -90,7 +90,7 @@ ONNX 用 Git LFS 存放（`.gitattributes` 中的 `models/*/artifacts/*.onnx`）
 ## 4. 训练根目录（仓库外）
 
 ```text
-<TRAIN_ROOT>/                         默认 ~/<项目名>/training，可用 TRAIN_ROOT 指定（建议放在大容量盘）
+<TRAIN_ROOT>/                         默认 ~/projects/<项目名>/training，可用 TRAIN_ROOT 指定（建议放在大容量盘）
   sources/<来源>/                     一批导入的素材，X-AnyLabeling 直接打开这个目录
     *.jpg + *.json                    图像与同名的 X-AnyLabeling 标注（工具默认把标注存在图像旁边）
     source.json                       导入记录：每张图来自哪个文件/视频的哪个时刻、所属采集组、sha256；类别与复核名单（§15）

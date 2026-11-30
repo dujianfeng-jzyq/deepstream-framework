@@ -353,6 +353,19 @@ class RegroupTest(TrainingTestCase):
         self.assertEqual(self.groups()["f_0.jpg"], "dir:batch-01/lap1")
 
 
+class TrainRootTest(unittest.TestCase):
+    def test_default_is_under_the_shared_projects_home(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+            os.environ.pop("TRAIN_ROOT", None)
+            project = paths.envfile.read(ROOT / "project.env")["PROJECT_NAME"]
+            self.assertEqual(paths.train_root(ROOT), Path(home) / "projects" / project / "training")
+
+    def test_explicit_root_wins(self):
+        with mock.patch.dict(os.environ, {"TRAIN_ROOT": "/srv/train"}):
+            self.assertEqual(paths.train_root(ROOT), Path("/srv/train"))
+            self.assertEqual(paths.train_root(ROOT, "/srv/other"), Path("/srv/other"))
+
+
 class SplitTest(unittest.TestCase):
     def test_assignment_depends_only_on_the_group(self):
         groups = [f"video:{i:04d}" for i in range(4000)]

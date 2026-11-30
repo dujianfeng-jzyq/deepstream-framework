@@ -123,7 +123,7 @@ def _evaluate(root: Path, model: dict, run: str, dataset_id: str | None = None, 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="train", description="Prepare data for and train the models in models/.")
     parser.add_argument("--repo", type=Path, default=None, help="project root (defaults to this checkout)")
-    parser.add_argument("--train-root", help="training root (defaults to $TRAIN_ROOT or ~/<project>/training)")
+    parser.add_argument("--train-root", help="training root (defaults to $TRAIN_ROOT or ~/projects/<project>/training)")
     commands = parser.add_subparsers(dest="command", required=True)
 
     p = commands.add_parser("init", help="create models/<id>/model.yaml for a new model")

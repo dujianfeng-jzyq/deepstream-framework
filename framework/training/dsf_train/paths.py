@@ -31,12 +31,12 @@ def repo_root() -> Path:
 
 
 def train_root(repo: Path, explicit: str | None = None) -> Path:
-    """--train-root > 环境变量 TRAIN_ROOT > ~/<项目名>/training（与 HOST_DATA_PATH 的默认值同一习惯）。"""
+    """--train-root > 环境变量 TRAIN_ROOT > ~/projects/<项目名>/training（与 HOST_DATA_PATH 的默认值同在 layout.project_home）。"""
     value = explicit or os.environ.get("TRAIN_ROOT")
     if value:
         return Path(os.path.expanduser(value)).resolve()
     project = envfile.require(envfile.read(repo / layout.PROJECT_ENV), "PROJECT_NAME", layout.PROJECT_ENV)
-    return Path.home() / project / "training"
+    return layout.project_home(project) / layout.PROJECT_TRAINING
 
 
 def model_dir(repo: Path, model_id: str) -> Path:

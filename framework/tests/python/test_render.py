@@ -37,7 +37,7 @@ class RenderTest(ProjectTestCase):
         self.assertEqual(self.plan().variables["HOST_DATA_PATH"], str(self.data))
         project_env = self.root / layout.PROJECT_ENV
         project_env.write_text(project_env.read_text().replace(f"HOST_DATA_PATH={self.data}", "HOST_DATA_PATH="))
-        self.assertEqual(self.plan().variables["HOST_DATA_PATH"], os.path.expanduser("~/demo/data"))
+        self.assertEqual(self.plan().variables["HOST_DATA_PATH"], os.path.expanduser("~/projects/demo/data"))
 
     def test_templates_are_substituted_and_overridden(self):
         content = self.plan().files["generated/config/app.yaml"]

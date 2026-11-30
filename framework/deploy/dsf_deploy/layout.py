@@ -1,5 +1,8 @@
 """项目与发布包的文件布局，以及容器内的固定挂载点。全部路径约定只在这里定义。"""
 
+import os
+from pathlib import Path
+
 PROJECT_ENV = "project.env"
 SITE_FIELDS = "site-fields.env"
 SITE_ENV = "site.env"
@@ -55,6 +58,18 @@ PAYLOAD_ID_KEY = "APPS_PAYLOAD_ID"
 DEV_PAYLOAD_ID = "dev"
 # apps 镜像记录构建时源码版本的标签（naming.source_revision），打包时比对。
 SOURCE_REVISION_LABEL = "io.deepstream.source-revision"
+
+
+# 宿主机上各项目运行数据的共同根目录：<根>/<项目名>/{data,training}。所有项目在同一个目录下，
+# 整体放到大容量盘只需挂载这一个目录。~ 在运行机器上展开。
+PROJECTS_HOME = "~/projects"
+PROJECT_DATA = "data"
+PROJECT_TRAINING = "training"
+
+
+def project_home(project_name: str) -> Path:
+    """项目在宿主机上的默认数据根目录：HOST_DATA_PATH 与 TRAIN_ROOT 留空时都在这里。"""
+    return Path(os.path.expanduser(PROJECTS_HOME)) / project_name
 
 
 def payload_volume(project_name: str, payload_id: str) -> str:
