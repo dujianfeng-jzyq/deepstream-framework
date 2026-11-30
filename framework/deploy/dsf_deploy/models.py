@@ -147,7 +147,7 @@ def check_service_locks(root: Path) -> list[str]:
     return problems
 
 
-def lock_models(root: Path, service: str, models: list[str], remove: list[str] = ()) -> list[str]:
+def lock_models(root: Path, service: str, models: list[str], remove: tuple[str, ...] | list[str] = ()) -> list[str]:
     """把模型当前发布的类别记入 services/<服务>/models.lock.json，返回每个模型相对旧记录的差异。不给模型时
     重新确认记录中已有的全部模型（remove 中的除外）。remove 是服务不再使用的模型：从记录中删去，模型已退役、
     目录已删除时也能确认，否则留下的记录会让打包校验一直报“未发布”。"""
@@ -165,7 +165,8 @@ def lock_models(root: Path, service: str, models: list[str], remove: list[str] =
     lines, updated = [f"  {model}: removed" for model in remove], {k: v for k, v in recorded.items() if k not in remove}
     targets = models or ([] if remove else sorted(updated))
     if not targets and not remove:
-        raise DeployError(f"{path.relative_to(root)} does not exist yet: name the models {service} uses")
+        state = "records no models" if path.is_file() else "does not exist yet"
+        raise DeployError(f"{path.relative_to(root)} {state}: name the models {service} uses")
     for model in targets:
         published = published_classes(root, model)
         if published is None:
@@ -177,7 +178,10 @@ def lock_models(root: Path, service: str, models: list[str], remove: list[str] =
         else:
             lines.append(f"  {model}: unchanged")
         updated[model] = published
-    if updated != recorded or not path.is_file():
+    if not updated:   # 全部删去：不留空记录，服务回到没有锁记录的状态
+        path.unlink(missing_ok=True)
+        lines.append(f"  no models left: removed {path.relative_to(root)}")
+    elif updated != recorded or not path.is_file():
         path.write_text(json.dumps({"schema": SCHEMA, "models": dict(sorted(updated.items()))}, ensure_ascii=False,
                                    indent=2) + "\n", encoding="utf-8")
     return lines

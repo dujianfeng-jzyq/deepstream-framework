@@ -263,6 +263,13 @@ class ServiceLockTest(unittest.TestCase):
         lock = json.loads((self.tmp / "services/s/models.lock.json").read_text())
         self.assertEqual(lock, {"schema": 1, "models": {"n": ["bus"]}})
         models.check(self.tmp)
+        # 全部删去：不留空记录，之后重新记录时要点名模型
+        code, out, err = self.deploy("lock-models", "s", "--remove", "n")
+        self.assertEqual(code, 0, err)
+        self.assertIn("no models left: removed services/s/models.lock.json", out)
+        self.assertFalse((self.tmp / "services/s/models.lock.json").exists())
+        code, _, err = self.deploy("lock-models", "s")
+        self.assertIn("services/s/models.lock.json does not exist yet", err)
 
     def test_models_must_be_published_and_services_must_exist(self):
         write_model(self.tmp / "models/n")
