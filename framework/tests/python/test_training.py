@@ -567,6 +567,32 @@ class MaskTest(TrainingTestCase):
         document = json.loads((self.source() / "m.attributes.json").read_text(encoding="utf-8"))
         self.assertEqual((document["忽略"], document["待定"]), ({}, {}))
 
+    def test_grayed_copies_keep_the_exif_orientation(self):
+        from PIL import Image
+        from dsf_train import media
+        source, target = self.tmp / "o.jpg", self.tmp / "out/o.jpg"
+        exif = Image.Exif()
+        exif[0x0112] = 6   # Orientation：顺时针转 90°
+        Image.new("RGB", (64, 32), (255, 0, 0)).save(source, exif=exif.tobytes())
+        media.masked_copy(source, target, [[0, 0, 16, 16]], [])
+        with Image.open(target) as picture:
+            self.assertEqual(picture.getexif().get(0x0112), 6)
+
+    def test_labels_another_model_masks_in_a_shared_source_are_not_errors(self):
+        # n 与 m 共用 batch-01：m 涂灰的“忽略”写进了标注，n 读取时忽略它
+        (self.repo / "models/n").mkdir()
+        spec.path(self.repo, "n").write_text(spec.skeleton("n", "detect", CLASSES[:1]), encoding="utf-8")
+        text = spec.path(self.repo, "n").read_text(encoding="utf-8").replace("  sources: []", "  sources: [batch-01]")
+        spec.path(self.repo, "n").write_text(text, encoding="utf-8")
+        other = spec.load(self.repo, "n")
+        with self.assertRaisesRegex(TrainError, "batch-01/f_0.jpg: unknown class '忽略'"):
+            dataset.prepare(self.repo, self.root, other)
+        self.set_mask("{classes: [忽略]}")
+        sample = next(s for s in dataset.prepare(self.repo, self.root, other).manifest["samples"]
+                      if s["image"] == "f_0.jpg")
+        self.assertEqual([o["box"] for o in sample["objects"]], [[100, 100, 300, 260]])
+        self.assertNotIn("masked", sample)   # 涂灰是 m 的规格，n 只是不报错
+
     def test_a_mask_with_nothing_to_mask_keeps_the_dataset(self):
         annotation(self.source() / "f_0.json", LABELED, checked=True)
         first = self.prepare().dataset_id
@@ -1504,6 +1530,14 @@ class DetectMismatchTest(unittest.TestCase):
         self.assertEqual(self.run_([], [(self.A, [1869, 227, 1920, 527], 0.44)], ignored=[[1893, 236, 1920, 515]]), [])
         # 大框里的一个小涂灰框不能遮住整个预测
         self.assertEqual(len(self.run_([], [(self.A, self.BOX, 0.9)], ignored=[[0, 0, 20, 20]])), 1)
+
+    def test_a_prediction_on_a_labeled_box_next_to_an_ignored_box_still_matches(self):
+        # 标注框占了忽略框的大半（相关），预测与标注框重合：仍配给标注框，不报漏检
+        ignored = [0, 0, 100, 150]
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, self.NEAR, 0.9)], ignored=[ignored]), [])
+        # 预测更像是忽略框上的目标（与它的 IoU 更高）：照旧不参与配对，标注框漏检
+        self.assertEqual(self.run_([(self.A, self.BOX)], [(self.A, [0, 0, 100, 145], 0.9)], ignored=[ignored]),
+                         [("missed", 1.0, 0, [], None)])
 
     def test_predictions_smaller_than_min_size_are_not_extra(self):
         self.assertEqual(self.run_([], [(self.A, [0, 0, 31, 60], 0.9)], min_size=32), [])
@@ -3102,6 +3136,23 @@ class SuggestionReviewTest(TrainingTestCase):
         self.write({"file": "c.json", "shape": 0, "kind": "attribute", "label": sign, "attribute": "遮挡"})
         self.assertIn("an attribute suggestion needs attribute and to", self.create()[2])
 
+    def test_a_changed_box_loses_the_prelabel_score(self):
+        sign = "标志牌(圆牌)"
+        for name in ("a", "b"):
+            path = self.source() / f"{name}.json"
+            document = json.loads(path.read_text(encoding="utf-8"))
+            document["shapes"][0] = {"label": sign, "score": 0.77, **document["shapes"][0]}
+            path.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+        self.write({"file": "a.json", "shape": 0, "kind": "class", "label": sign, "to_label": "龙门架A"},
+                   {"file": "b.json", "shape": 0, "kind": "attribute", "label": sign, "attribute": "遮挡", "to": "是"})
+        self.assertEqual(self.create()[0], 0)
+        folder = self.root / "reviews/s"
+        for item in json.loads((folder / "review.json").read_text(encoding="utf-8"))["items"]:
+            review_items.decide(folder, item["id"], {"action": "accept"}, CLASSES)
+        self.assertEqual(self.train("review", "apply", "s")[0], 0)
+        self.assertNotIn("score", self.shapes("a")[0])                 # 类别改了：模型的置信度不再适用
+        self.assertEqual(self.shapes("b")[0]["score"], 0.77)          # 只改属性：框与类别没变
+
     def test_the_viewer_shows_the_neighboring_frames_and_writes_drawn_boxes(self):
         sign = "标志牌(圆牌)"
         self.write({"file": "b.json", "shape": 0, "kind": "class", "label": sign, "to_label": "龙门架A"})
@@ -3201,6 +3252,11 @@ class NormalizeTest(TrainingTestCase):
                    preannotation={"reviewed": False}, imageData="AAAA")
         self.import_(self.raw)
         before = xanylabeling.read(self.source() / "old.json")
+        # 改写会改变读到的内容时，dry-run 与实际改写一样报错，统计不会多算
+        original = xanylabeling.normalized
+        with mock.patch.object(xanylabeling, "normalized", lambda d: {**original(d), "shapes": []}):
+            self.assertIn("normalizing would change the annotation", self.train("normalize", "batch-01",
+                                                                                "--dry-run")[2])
         code, out, err = self.train("normalize", "batch-01", "--dry-run")
         self.assertEqual(code, 0, err)
         self.assertIn("would rewrite 1 annotations of batch-01 in the X-AnyLabeling 4.0.6 layout; 1 were already", out)

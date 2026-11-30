@@ -438,8 +438,7 @@ def apply(target: Path, root: Path) -> Applied:
                     raw["attributes"] = dict(candidate.get("attributes") or {})
                     added.append(raw)
                 else:
-                    raw["label"] = candidate["label"]
-                    raw["points"] = xanylabeling.rectangle_points(candidate["box"])
+                    _move(raw, candidate["label"], candidate["box"])
                     if model_score is not None:     # 框换成了模型的框：置信度随之更新（键的位置按 4.0.6）
                         rest = {k: v for k, v in raw.items() if k not in ("label", "score")}
                         raw.clear()
@@ -449,8 +448,7 @@ def apply(target: Path, root: Path) -> Applied:
                 if raw is None:
                     raw = xanylabeling.new_shape(shape["label"], detect.SHAPE, [])
                     added.append(raw)
-                raw["label"] = shape["label"]
-                raw["points"] = xanylabeling.rectangle_points(shape["box"])
+                _move(raw, shape["label"], shape["box"])
                 raw["attributes"] = shape["attributes"]
                 raw["difficult"] = shape["difficult"]
             if decision.get("hard") and raw is not None:
@@ -500,6 +498,17 @@ def progress(record: dict, decisions: dict) -> str:
     if drawn:
         text += f", {len(drawn)} boxes drawn ({len(unapplied_added(decisions))} not applied)"
     return text
+
+
+def _move(raw: dict, label: str, box: list[float]) -> None:
+    """改写形状的类别与框。类别或框变了时去掉原有的 score：那是模型对原来的类别与框的置信度，留着会让人以为
+    改过的框也是模型给的。"""
+    old = raw.get("points") or []
+    before = ([round(v, 2) for v in (min(p[0] for p in old), min(p[1] for p in old),
+                                     max(p[0] for p in old), max(p[1] for p in old))] if old else None)
+    if raw.get("label") != label or before != [round(v, 2) for v in box]:
+        raw.pop("score", None)
+    raw["label"], raw["points"] = label, xanylabeling.rectangle_points(box)
 
 
 def _find(annotation, label: str, box: list[float], hint: int | None) -> int | None:

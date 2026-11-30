@@ -12,6 +12,8 @@
 models/**/*.engine
 models/**/*.fingerprint
 models/**/*.lock
+# train update 修改取值时的规格暂存目录（进程被强行结束时可能留下）
+models/*/.values-staging-*/
 
 # 过程记录
 .planning/

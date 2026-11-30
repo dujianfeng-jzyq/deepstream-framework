@@ -399,7 +399,8 @@ def _check_parent(repo: Path, spec: dict) -> list[str]:
 
 
 # train.checkpoint：训练后作为 run 权重的检查点。best 是验证划分上 fitness 最高的一轮；last 是最后一轮，适合
-# fitness 被样本很少的类别左右、选中的轮次偏早的模型（通常与 patience: 0 一起用，训满 epochs）。
+# fitness 被样本很少的类别左右、选中的轮次偏早的模型（Ultralytics 后端通常与 patience: 0 一起用，训满 epochs；
+# torchvision 后端的 patience 至少为 1，要训满就设成不小于 epochs）。
 CHECKPOINTS = ("best", "last")
 CHECKPOINT_DEFAULT = "best"
 

@@ -15,7 +15,7 @@ from unittest import mock
 
 from deploy_support import write_model
 from dsf_deploy import models
-from dsf_train import backends, dataset, labeling, publish, review_items, runs, spec, xanylabeling
+from dsf_train import backends, dataset, labeling, publish, review_items, runs, spec, update, xanylabeling
 from dsf_train.backends import torchvision as torchvision_backend
 from dsf_train.errors import TrainError
 from dsf_train.tasks import classify
@@ -425,9 +425,13 @@ class HeadsUpdateTest(HeadsTestCase):
         self.assertIn("name the head whose values change with --head <attribute> (破损、数量)",
                       self.train("update", "st", "rename", "是", "坏了")[2])
         self.assertIn("has no head '颜色'", self.train("update", "st", "rename", "是", "坏了", "--head", "颜色")[2])
+        stale = self.repo / "models/st" / f"{update.STAGING_PREFIX}old"   # 上次被强行结束时留下的
+        (stale / "models/st").mkdir(parents=True)
         code, out, err = self.train("update", "st", "rename", "是", "坏了", "--head", "破损")
         self.assertEqual(code, 0, err)
         self.assertIn("1 boxes with 破损=是 rewritten", out)
+        self.assertEqual(sorted(p.name for p in (self.repo / "models/st").iterdir()
+                                if p.name.startswith(update.STAGING_PREFIX)), [])
         self.assertEqual(self.values("破损"), ["坏了", "是"])           # 只改 cascade.classes 上的框
         self.assertEqual(self.st()["heads"][0]["classes"], ["否", "坏了"])
         self.assertEqual(self.st()["heads"][0]["allow_unseen"], ["坏了"])

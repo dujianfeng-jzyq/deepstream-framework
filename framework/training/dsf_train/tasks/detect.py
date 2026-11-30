@@ -164,9 +164,14 @@ def mismatches(labeled: list[dict], ignored: list[list[float]], predictions: lis
     kind 为 class、duplicate、loose、extra、missed；score 是模型的反对程度；candidate 只用于漏检。"""
     confident = sorted((p for p in predictions if p["score"] >= conf), key=lambda p: -p["score"])
     # 落在忽略、涂灰的框上的预测不参与配对：与它相关（_related：重叠或包含，例如贴边的框被预测多框了一截背景），
-    # 或者一半以上的面积在框里（小框错开几个像素 IoU 就低于 MATCH_IOU）
-    confident = [p for p in confident
-                 if not any(_related(p["box"], box) or _covered(p["box"], box) >= COVERED for box in ignored)]
+    # 或者一半以上的面积在框里（小框错开几个像素 IoU 就低于 MATCH_IOU）。例外是它与某个标注框的 IoU 达到 MATCH_IOU、
+    # 且不低于与任何忽略框的 IoU：那是标注目标上的预测（标注框紧挨或落在忽略框里），丢掉它会把这个目标误报为漏检。
+    def on_target(p: dict) -> bool:
+        aside = max((_iou(p["box"], box) for box in ignored), default=0.0)
+        return any(_iou(p["box"], item["box"]) >= max(MATCH_IOU, aside) for item in labeled)
+
+    confident = [p for p in confident if on_target(p) or
+                 not any(_related(p["box"], box) or _covered(p["box"], box) >= COVERED for box in ignored)]
     # 候选组：按分数从高到低，与某组最高的框重叠到 GROUP_IOU 的并入该组。按类别 NMS 之后同一类别仍可能留下
     # 重叠的框（后端的 NMS 阈值高于 GROUP_IOU），组内每个类别只保留分数最高的一个。
     groups: list[list[dict]] = []

@@ -173,23 +173,24 @@ def _content(annotation: Annotation) -> tuple:
 
 
 def normalize(path: Path, dry_run: bool = False) -> bool:
-    """把 path 改写成规范格式，返回是否需要改写。改写后读到的内容与之前不同（不应发生）时报错、不写。"""
+    """把 path 改写成规范格式，返回是否需要改写。改写后读到的内容与之前不同（不应发生）时报错、不写；dry_run
+    同样做这项核对，只是不替换文件，统计与实际改写一致。"""
     before = read(path)
     document = _load(path)
     result = normalized(document)
     if json.dumps(result, ensure_ascii=False) == json.dumps(document, ensure_ascii=False):  # 内容与键的顺序都相同
         return False
-    if not dry_run:
-        fd, name = paths.temporary_file(path)
-        os.close(fd)
-        temporary = Path(name)
-        try:
-            paths.write_json(temporary, result)
-            if _content(read(temporary)) != _content(before):
-                raise TrainError(f"{path}: normalizing would change the annotation; left as it is")
+    fd, name = paths.temporary_file(path)
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        paths.write_json(temporary, result)
+        if _content(read(temporary)) != _content(before):
+            raise TrainError(f"{path}: normalizing would change the annotation; left as it is")
+        if not dry_run:
             os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    finally:
+        temporary.unlink(missing_ok=True)
     return True
 
 

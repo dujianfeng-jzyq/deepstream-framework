@@ -416,11 +416,19 @@ def _write_values(repo: Path, spec: dict, head: dict, key: str, values: list[str
         specs.write_data_list(repo, spec["id"], key, values)
 
 
+# 修改取值时规格副本的暂存目录名前缀（在 models/<模型>/ 中）。
+STAGING_PREFIX = ".values-staging-"
+
+
 @contextmanager
 def _value_change(repo: Path, spec: dict, head: dict, changes: dict):
-    """先在同一文件系统的副本上改完规格，等标注改写成功后一起替换相关字段，中断时仍可按旧规格重试。"""
+    """先在同一文件系统的副本上改完规格，等标注改写成功后一起替换相关字段，中断时仍可按旧规格重试。
+    副本放在模型目录中以点开头的暂存目录里（os.replace 要求同一文件系统）；进程被强行结束时留下的暂存目录
+    在下次修改取值时清掉。"""
     target = specs.path(repo, spec["id"])
-    with tempfile.TemporaryDirectory(dir=target.parent) as directory:
+    for stale in target.parent.glob(f"{STAGING_PREFIX}*"):
+        shutil.rmtree(stale, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix=STAGING_PREFIX, dir=target.parent) as directory:
         staging = Path(directory)
         staged = specs.path(staging, spec["id"])
         staged.parent.mkdir(parents=True)

@@ -48,6 +48,22 @@ def parent_unused_labels(repo: Path, spec: dict) -> set[str]:
     return set(data.get("ignore_classes") or []) | set((data.get("mask") or {}).get("classes") or [])
 
 
+def shared_mask_labels(repo: Path, spec: dict) -> dict[str, set[str]]:
+    """来源 → 共用这个来源的其他模型涂灰的标签（data.mask.classes，例如“忽略”）。它们写进了标注，却不一定在
+    来源的类别表中，读取时忽略，不当作未知类别报错；本模型自己要读的标签除外。规格暂时不成立的模型不计入。"""
+    from . import labeling
+    result = {source: set() for source in spec["data"]["sources"]}
+    wanted = set(tasks.get(spec["task"]).source_labels(spec))
+    for model_id, other in labeling._specs(repo)[0].items():
+        if model_id == spec["id"]:
+            continue
+        labels = set((other["data"].get("mask") or {}).get("classes") or []) - wanted
+        for source in other["data"]["sources"]:
+            if source in result:
+                result[source] |= labels
+    return result
+
+
 def prepare(repo: Path, root: Path, spec: dict) -> Result:
     """类别依赖（§15.1）先于读取标注检查：模型的类别必须都在每个来源中。"""
     task = tasks.get(spec["task"])
@@ -61,13 +77,15 @@ def prepare(repo: Path, root: Path, spec: dict) -> Result:
         raise TrainError("\n".join(problems))
     params = data["split"]
     declared_ignore = set(data.get("ignore_classes") or []) | parent_unused_labels(repo, spec)
+    masked_elsewhere = shared_mask_labels(repo, spec)
     samples, problems = [], []
     skipped, ignored = Counter(), Counter()
     for source in data["sources"]:
         directory = paths.source_dir(root, source)
         record = sources.read_record(directory)
         # 来源中有、模型不用的类别（其他模型的类别，或本模型 retire 的类别）在读取时忽略。
-        ignore = declared_ignore | (set(source_classes[source]) - set(task.source_labels(spec)))
+        ignore = (declared_ignore | masked_elsewhere[source]
+                  | (set(source_classes[source]) - set(task.source_labels(spec))))
         reviewing = sources.review_classes(record)
         for name, info in sorted(record["images"].items()):
             image = directory / name
