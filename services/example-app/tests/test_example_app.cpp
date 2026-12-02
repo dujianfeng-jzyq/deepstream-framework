@@ -86,6 +86,7 @@ TEST(single_source_shares_one_encoder) {
   CHECK(text.find("src0_nvmm -> mux.sink_0") != std::string::npos);
   CHECK(text.find("mux -> pgie") != std::string::npos);
   CHECK(text.find("pgie -> sign-status-v3") != std::string::npos);  // 二级分类紧接一级检测，在跟踪之前
+  CHECK(text.find("sign-status-v3 -> sign-color-v3") != std::string::npos);
   CHECK(text.find("cushion-status-v3 -> tracker") != std::string::npos);
   CHECK(text.find("tracker -> meta") != std::string::npos);
   CHECK(text.find("enc -> enc_tee") != std::string::npos);

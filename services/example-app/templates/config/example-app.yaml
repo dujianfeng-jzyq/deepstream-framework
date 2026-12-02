@@ -47,11 +47,14 @@ inference:
   - name: pgie
     plugin: nvinfer
     config_file: ${CONTAINER_MODELS_PATH}/road-assets-v3/nvinfer.txt
-  # 二级分类：对 pgie 检测到的标志牌、防撞桶、防撞垫各用一个多头模型分类，结果在检测消息对象的 classes[] 中：
+  # 二级分类：对 pgie 检测到的标志牌（状态、颜色）、防撞桶、防撞垫用多头模型分类，结果在检测消息对象的 classes[] 中：
   # component_id 是模型的 gie-unique-id，attribute_id 是头（属性）的序号，label 是该头的取值。
   - name: sign-status-v3
     plugin: nvinfer
     config_file: ${CONTAINER_MODELS_PATH}/sign-status-v3/nvinfer.txt
+  - name: sign-color-v3
+    plugin: nvinfer
+    config_file: ${CONTAINER_MODELS_PATH}/sign-color-v3/nvinfer.txt
   - name: barrel-status-v3
     plugin: nvinfer
     config_file: ${CONTAINER_MODELS_PATH}/barrel-status-v3/nvinfer.txt
