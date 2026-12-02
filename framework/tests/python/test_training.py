@@ -355,10 +355,12 @@ class RegroupTest(TrainingTestCase):
 
 class TrainRootTest(unittest.TestCase):
     def test_default_is_under_the_shared_projects_home(self):
-        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
+        # 自带 project.env：builder 在非 profiles 用例跑完之后才复制项目的 project.env。
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as repo, \
+                mock.patch.dict(os.environ, {"HOME": home}):
             os.environ.pop("TRAIN_ROOT", None)
-            project = paths.envfile.read(ROOT / "project.env")["PROJECT_NAME"]
-            self.assertEqual(paths.train_root(ROOT), Path(home) / "projects" / project / "training")
+            (Path(repo) / "project.env").write_text("PROJECT_NAME=demo\n")
+            self.assertEqual(paths.train_root(Path(repo)), Path(home) / "projects" / "demo" / "training")
 
     def test_explicit_root_wins(self):
         with mock.patch.dict(os.environ, {"TRAIN_ROOT": "/srv/train"}):
